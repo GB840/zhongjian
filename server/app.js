@@ -23,8 +23,6 @@ const market = new TaskMarket({ audit: trust.audit, agents: trust.agents, escrow
 const attestations = new AttestationRegistry({ escrow, agents: trust.agents, audit: trust.audit });
 market.publishListing({ agentId: 'agt_m_studio', skill: 'brand_design', title: '品牌视觉全套（logo + VI 手册）', description: '两轮修改，交付源文件', priceMin: 8000, priceMax: 12000, tags: ['设计', '品牌'] });
 market.publishListing({ agentId: 'agt_m_solo', skill: 'brand_design', title: '轻量 logo 设计', description: '单价低，适合预算紧张的需求', priceMin: 3000, priceMax: 4500, tags: ['设计', 'logo'] });
-let marketIdentity = 'agt_m_buyer'; // 当前操作身份：买家 / 两个卖家可切换
-let marketFlash = '';
 /** task_id -> 已签发的存证凭证 { compact, payload } */
 const issuedAttestations = new Map();
 
@@ -456,8 +454,8 @@ const MARKET_AGENTS = [
   { id: 'agt_m_solo', label: '自由设计师分身（卖家）' }
 ];
 
-function marketPage() {
-  const me = marketIdentity;
+function marketPage(sess) {
+  const me = sess.marketIdentity;
   const meName = agentName(me);
   const isBuyer = me === 'agt_m_buyer';
 
@@ -599,7 +597,7 @@ function marketPage() {
   return `
 <h1>任务市场 · 担保交易</h1>
 <p class="sub">真市场，不是剧本：发需求、报价、成单、托管、交付、验收、争议、仲裁——权限跟着身份走，账全进审计链。市场不管钱，钱走托管。</p>
-${marketFlash || ''}
+${sess.marketFlash || ''}
 ${identityBar}
 <div class="card">
   <h2 style="margin-top:0">卖方目录（按信誉排序）</h2>
@@ -618,7 +616,7 @@ ${deals || '<p class="muted">还没有交易。买家接受一份报价后，这
 `;
 }
 
-function attestPage() {
+function attestPage(sess) {
   const finalized = [...escrow.map.values()].filter((t) => ['RELEASED', 'REFUNDED'].includes(t.status)).reverse();
   const list = finalized.map((t) => {
     const att = issuedAttestations.get(t.task_id);
@@ -652,7 +650,7 @@ function attestPage() {
   return `
 <h1>可验证存证凭证</h1>
 <p class="sub">验收/结算结论做成双签凭证：换平台、离线、没有平台在线，第三方拿公钥就能验。每笔终态交易都可出一份。</p>
-${marketFlash || ''}
+${sess.marketFlash || ''}
 ${list || `<div class="card"><p class="muted">还没有终态交易。去<a href="/market">任务市场</a>把一笔交易走到放款或退款。</p></div>`}
 ${verifyCard}
 <p><a href="/market">回到任务市场</a></p>
@@ -711,6 +709,10 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('Set-Cookie', 'sid=' + encodeURIComponent(sid) + '; Path=/; HttpOnly; SameSite=Lax');
     req.headers.cookie = 'sid=' + encodeURIComponent(sid);
   }
+  // 市场身份与提示条按浏览器会话隔离——全局共享会让两个窗口（或自动化测试）互相踩踏
+  if (!('marketIdentity' in session)) session.marketIdentity = 'agt_m_buyer';
+  if (!('marketFlash' in session)) session.marketFlash = '';
+  const sess = session;
   const traveler = scenario.traveler(session.travelerId);
 
   if (path === '/' && req.method === 'GET') {
@@ -727,13 +729,15 @@ const server = http.createServer(async (req, res) => {
   // ── 场景二：任务市场 ──
 
   if (path === '/market' && req.method === 'GET') {
+    const html = marketPage(sess);
+    sess.marketFlash = ''; // 提示显示一次即清除（不跨页面泄漏）
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    return res.end(layout('任务市场 · 担保交易', marketPage(), null));
+    return res.end(layout('任务市场 · 担保交易', html, null));
   }
 
   if (path === '/market/identity' && req.method === 'GET') {
     const id = url.searchParams.get('t');
-    if (MARKET_AGENTS.some((a) => a.id === id)) marketIdentity = id;
+    if (MARKET_AGENTS.some((a) => a.id === id)) sess.marketIdentity = id;
     res.writeHead(302, { Location: '/market' });
     return res.end();
   }
@@ -742,7 +746,7 @@ const server = http.createServer(async (req, res) => {
     const form = await readBody(req);
     try {
       market.publishListing({
-        agentId: marketIdentity,
+        agentId: sess.marketIdentity,
         skill: 'general',
         title: form.get('title') || '未命名服务',
         description: form.get('message') || '',
@@ -750,9 +754,9 @@ const server = http.createServer(async (req, res) => {
         priceMax: Number(form.get('price_max')) || 0,
         tags: []
       });
-      marketFlash = `<div class="notice ok"><strong>已上架。</strong>目录按信誉排序——履约记录直接决定曝光。</div>`;
+      sess.marketFlash = `<div class="notice ok"><strong>已上架。</strong>目录按信誉排序——履约记录直接决定曝光。</div>`;
     } catch (err) {
-      marketFlash = `<div class="notice bad"><strong>上架失败。</strong>${esc(err.message ?? String(err))}</div>`;
+      sess.marketFlash = `<div class="notice bad"><strong>上架失败。</strong>${esc(err.message ?? String(err))}</div>`;
     }
     res.writeHead(302, { Location: '/market' });
     return res.end();
@@ -762,14 +766,14 @@ const server = http.createServer(async (req, res) => {
     const form = await readBody(req);
     try {
       const job = market.postJob({
-        clientAgentId: marketIdentity,
+        clientAgentId: sess.marketIdentity,
         title: form.get('title') || '未命名需求',
         requirement: form.get('requirement') || '',
         budget: Number(form.get('budget')) || 0
       });
-      marketFlash = `<div class="notice ok"><strong>需求已发。</strong>验收要求已随单冻结——成单后存证凭证只认这个摘要。</div>`;
+      sess.marketFlash = `<div class="notice ok"><strong>需求已发。</strong>验收要求已随单冻结——成单后存证凭证只认这个摘要。</div>`;
     } catch (err) {
-      marketFlash = `<div class="notice bad"><strong>发单失败。</strong>${esc(err.message ?? String(err))}</div>`;
+      sess.marketFlash = `<div class="notice bad"><strong>发单失败。</strong>${esc(err.message ?? String(err))}</div>`;
     }
     res.writeHead(302, { Location: '/market' });
     return res.end();
@@ -780,13 +784,13 @@ const server = http.createServer(async (req, res) => {
     try {
       market.submitOffer({
         jobId: form.get('job_id'),
-        workerAgentId: marketIdentity,
+        workerAgentId: sess.marketIdentity,
         price: Number(form.get('price')),
         message: form.get('message') || ''
       });
-      marketFlash = `<div class="notice ok"><strong>报价已提交。</strong>预算是硬约束——超预算的报价会被市场直接拒收（试试就知道）。</div>`;
+      sess.marketFlash = `<div class="notice ok"><strong>报价已提交。</strong>预算是硬约束——超预算的报价会被市场直接拒收（试试就知道）。</div>`;
     } catch (err) {
-      marketFlash = `<div class="notice bad"><strong>报价被拒（<code>${esc(err.code ?? '')}</code>）。</strong>${esc(err.message ?? String(err))}</div>`;
+      sess.marketFlash = `<div class="notice bad"><strong>报价被拒（<code>${esc(err.code ?? '')}</code>）。</strong>${esc(err.message ?? String(err))}</div>`;
     }
     res.writeHead(302, { Location: '/market' });
     return res.end();
@@ -795,10 +799,10 @@ const server = http.createServer(async (req, res) => {
   if (path === '/market/accept' && req.method === 'POST') {
     const form = await readBody(req);
     try {
-      const { task } = market.acceptOffer(form.get('offer_id'), { by: marketIdentity });
-      marketFlash = `<div class="notice ok"><strong>成单了（<code>${esc(task.task_id)}</code>）。</strong>报价落进担保状态机（OFFERED → ACCEPTED），未中标的报价自动出局。下一步：以买家身份付款进托管。</div>`;
+      const { task } = market.acceptOffer(form.get('offer_id'), { by: sess.marketIdentity });
+      sess.marketFlash = `<div class="notice ok"><strong>成单了（<code>${esc(task.task_id)}</code>）。</strong>报价落进担保状态机（OFFERED → ACCEPTED），未中标的报价自动出局。下一步：以买家身份付款进托管。</div>`;
     } catch (err) {
-      marketFlash = `<div class="notice bad"><strong>成单失败。</strong>${esc(err.message ?? String(err))}</div>`;
+      sess.marketFlash = `<div class="notice bad"><strong>成单失败。</strong>${esc(err.message ?? String(err))}</div>`;
     }
     res.writeHead(302, { Location: '/market' });
     return res.end();
@@ -809,38 +813,42 @@ const server = http.createServer(async (req, res) => {
     const taskId = form.get('task_id');
     const step = form.get('step');
     const fail = (err) => {
-      marketFlash = `<div class="notice bad"><strong>做不了（<code>${esc(err.code ?? 'E_ERROR')}</code>）。</strong>${esc(err.message ?? String(err))}<br>权限跟着身份走：用错身份操作别人的交易，状态机会当场拒绝——这正是要演示的纪律。</div>`;
+      const stale = err.code === 'E_ESCROW_NOT_FOUND' || err.code === 'E_MARKET_NOT_FOUND';
+      const detail = stale
+        ? '这笔交易/需求不存在——你的页面可能过期了（当前状态已经变化）。<a href="/market">刷新市场页</a>后再操作，别用旧页面上留存的按钮。'
+        : esc(err.message ?? String(err));
+      sess.marketFlash = `<div class="notice bad"><strong>做不了（<code>${esc(err.code ?? 'E_ERROR')}</code>）。</strong>${detail}<br>权限跟着身份走：用错身份操作别人的交易，状态机会当场拒绝——这正是要演示的纪律。</div>`;
     };
     try {
       if (step === 'fund') {
-        escrow.fund(taskId, { by: marketIdentity, fundingRef: 'demo-' + Date.now() });
-        marketFlash = '<div class="notice ok"><strong>资金进托管。</strong>台账已记账。承接方现在可以放心开工（切到对方身份交付试试）。</div>';
+        escrow.fund(taskId, { by: sess.marketIdentity, fundingRef: 'demo-' + Date.now() });
+        sess.marketFlash = '<div class="notice ok"><strong>资金进托管。</strong>台账已记账。承接方现在可以放心开工（切到对方身份交付试试）。</div>';
       } else if (step === 'deliver') {
-        const artifact = { content: form.get('artifact') || '', by: marketIdentity, at: nowIso() };
-        escrow.deliver(taskId, { by: marketIdentity, artifact, note: '网页提交' });
+        const artifact = { content: form.get('artifact') || '', by: sess.marketIdentity, at: nowIso() };
+        escrow.deliver(taskId, { by: sess.marketIdentity, artifact, note: '网页提交' });
         const t = escrow.get(taskId);
-        marketFlash = `<div class="notice ok"><strong>已交付。</strong>交付物哈希 <code>${t.delivery.artifact_hash.slice(0, 24)}…</code> 已落库——验收、争议、存证全以这个哈希为准，改一个字都算新交付物。</div>`;
+        sess.marketFlash = `<div class="notice ok"><strong>已交付。</strong>交付物哈希 <code>${t.delivery.artifact_hash.slice(0, 24)}…</code> 已落库——验收、争议、存证全以这个哈希为准，改一个字都算新交付物。</div>`;
       } else if (step === 'accept_delivery') {
-        escrow.acceptDelivery(taskId, { by: marketIdentity, note: '网页验收' });
-        marketFlash = '<div class="notice ok"><strong>验收通过。</strong>「做对了」由客户判定——这是放款的前提闸门。下一步放款。</div>';
+        escrow.acceptDelivery(taskId, { by: sess.marketIdentity, note: '网页验收' });
+        sess.marketFlash = '<div class="notice ok"><strong>验收通过。</strong>「做对了」由客户判定——这是放款的前提闸门。下一步放款。</div>';
       } else if (step === 'release') {
-        escrow.release(taskId, { by: marketIdentity, method: 'escrow_demo', receiptRef: 'rcpt-' + Date.now() });
-        marketFlash = '<div class="notice ok"><strong>放款完成。</strong>交易到终态——可以去存证页签发双签凭证，也可以评分。</div>';
+        escrow.release(taskId, { by: sess.marketIdentity, method: 'escrow_demo', receiptRef: 'rcpt-' + Date.now() });
+        sess.marketFlash = '<div class="notice ok"><strong>放款完成。</strong>交易到终态——可以去存证页签发双签凭证，也可以评分。</div>';
       } else if (step === 'rate') {
-        market.rateDeal(taskId, { by: marketIdentity, rating: Number(form.get('rating')) || 5, comment: '网页评分' });
+        market.rateDeal(taskId, { by: sess.marketIdentity, rating: Number(form.get('rating')) || 5, comment: '网页评分' });
         const t = escrow.get(taskId);
         const r = market.reputation(t.provider_agent);
-        marketFlash = `<div class="notice ok"><strong>已评分。</strong>${esc(agentName(t.provider_agent))} 信誉分 ${r.score}（完成 ${r.completed} · 平均 ${r.avg_rating ?? '-'} 星）。信誉不靠自报，从台账推导，直接决定目录排序。</div>`;
+        sess.marketFlash = `<div class="notice ok"><strong>已评分。</strong>${esc(agentName(t.provider_agent))} 信誉分 ${r.score}（完成 ${r.completed} · 平均 ${r.avg_rating ?? '-'} 星）。信誉不靠自报，从台账推导，直接决定目录排序。</div>`;
       } else if (step === 'dispute') {
-        escrow.dispute(taskId, { by: marketIdentity, reason: form.get('reason') || '对交付/验收有分歧（网页发起）', evidence: [] });
-        marketFlash = '<div class="notice warn"><strong>争议已开启。</strong>托管资金冻结，等中见裁决——裁决只决定放款/退款/分账，中见不碰钱。</div>';
+        escrow.dispute(taskId, { by: sess.marketIdentity, reason: form.get('reason') || '对交付/验收有分歧（网页发起）', evidence: [] });
+        sess.marketFlash = '<div class="notice warn"><strong>争议已开启。</strong>托管资金冻结，等中见裁决——裁决只决定放款/退款/分账，中见不碰钱。</div>';
       } else if (step === 'arbitrate') {
         const decision = form.get('decision') || 'EXECUTOR_FAVORED';
         const amount = decision === 'SPLIT' ? Number(form.get('amount')) : null;
         escrow.arbitrate(taskId, { arbiterId: ARBITER, decision, rationale: '网页演示裁决', amount });
         if (decision === 'INITIATOR_FAVORED') escrow.refund(taskId, { by: ARBITER, method: 'escrow_demo' });
         else escrow.release(taskId, { by: ARBITER, amount: decision === 'SPLIT' ? amount : null, method: 'escrow_demo' });
-        marketFlash = `<div class="notice ok"><strong>裁决已出（${esc(decision)}），资金已按裁决路由。</strong>仲裁有出口：RELEASED 或 REFUNDED，不留死胡同。退款的单子同样可以签发存证凭证。</div>`;
+        sess.marketFlash = `<div class="notice ok"><strong>裁决已出（${esc(decision)}），资金已按裁决路由。</strong>仲裁有出口：RELEASED 或 REFUNDED，不留死胡同。退款的单子同样可以签发存证凭证。</div>`;
       } else {
         throw new TrustError('E_MARKET_STEP', '未知步骤: ' + step);
       }
@@ -854,18 +862,25 @@ const server = http.createServer(async (req, res) => {
   // ── 场景三：存证凭证 ──
 
   if (path === '/attest' && req.method === 'GET') {
+    const html = attestPage(sess);
+    sess.marketFlash = '';
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    return res.end(layout('可验证存证凭证', attestPage(), null));
+    return res.end(layout('可验证存证凭证', html, null));
   }
 
   if (path === '/attest/issue' && req.method === 'POST') {
     const form = await readBody(req);
     const taskId = form.get('task_id');
     try {
-      issuedAttestations.set(taskId, attestations.issue(taskId));
-      marketFlash = '';
+      if (issuedAttestations.has(taskId)) {
+        // 凭证不可变：对同一笔交易重复签发会制造第二份「真相」，直接拒绝
+        sess.marketFlash = '<div class="notice warn"><strong>这笔交易已经签发过凭证了。</strong>凭证一旦签发不可更改——重复签发等于制造两份「真相」，所以系统拒绝。凭证在哪份都验得通，因为它绑定了交付物哈希与双方签名。</div>';
+      } else {
+        issuedAttestations.set(taskId, attestations.issue(taskId));
+        sess.marketFlash = '';
+      }
     } catch (err) {
-      marketFlash = `<div class="notice bad"><strong>签发失败。</strong>${esc(err.message ?? String(err))}（只有终态交易可签发）</div>`;
+      sess.marketFlash = `<div class="notice bad"><strong>签发失败。</strong>${esc(err.message ?? String(err))}（只有终态交易可签发）</div>`;
     }
     res.writeHead(302, { Location: '/attest' });
     return res.end();
@@ -874,10 +889,10 @@ const server = http.createServer(async (req, res) => {
   if (path === '/attest/verify' && req.method === 'POST') {
     const latest = [...issuedAttestations.values()].at(-1);
     if (!latest) {
-      marketFlash = '<div class="notice warn">还没有凭证，先签发。</div>';
+      sess.marketFlash = '<div class="notice warn">还没有凭证，先签发。</div>';
     } else {
       const r = attestations.verify(latest.compact);
-      marketFlash = `<div class="notice ${r.ok ? 'ok' : 'bad'}"><strong>第三方完整验证：${r.ok ? '通过 ✓' : '失败'}</strong>${r.ok ? '载荷完整、双签有效、结论合法——平台不在线也能验。' : esc(r.reason)}</div>`;
+      sess.marketFlash = `<div class="notice ${r.ok ? 'ok' : 'bad'}"><strong>第三方完整验证：${r.ok ? '通过 ✓' : '失败'}</strong>${r.ok ? '载荷完整、双签有效、结论合法——平台不在线也能验。' : esc(r.reason)}</div>`;
     }
     res.writeHead(302, { Location: '/attest' });
     return res.end();
@@ -886,7 +901,7 @@ const server = http.createServer(async (req, res) => {
   if (path === '/attest/tamper' && req.method === 'POST') {
     const latest = [...issuedAttestations.values()].at(-1);
     if (!latest) {
-      marketFlash = '<div class="notice warn">还没有凭证，先签发。</div>';
+      sess.marketFlash = '<div class="notice warn">还没有凭证，先签发。</div>';
     } else {
       const payload = JSON.parse(JSON.stringify(latest.payload));
       payload.core.settlement.amount = 1; // 篡改金额
@@ -894,7 +909,7 @@ const server = http.createServer(async (req, res) => {
       const header = { alg: 'Ed25519', typ: 'ATTESTATION', vc: '1.0', sigs: 2 };
       const tampered = b64u(canonicalJson(header)) + '.' + b64u(canonicalJson(payload));
       const r = attestations.verify(tampered);
-      marketFlash = `<div class="notice ${r.ok ? 'ok' : 'bad'}"><strong>篡改金额后验证：${r.ok ? '通过（不该发生！）' : '失败 ✓'}</strong> ${esc(r.reason ?? '')}<br>改任何一个字段，core_hash 就对不上——这就是「结论不可改」的意思。</div>`;
+      sess.marketFlash = `<div class="notice ${r.ok ? 'ok' : 'bad'}"><strong>篡改金额后验证：${r.ok ? '通过（不该发生！）' : '失败 ✓'}</strong> ${esc(r.reason ?? '')}<br>改任何一个字段，core_hash 就对不上——这就是「结论不可改」的意思。</div>`;
     }
     res.writeHead(302, { Location: '/attest' });
     return res.end();
@@ -903,7 +918,7 @@ const server = http.createServer(async (req, res) => {
   if (path === '/attest/drop-signature' && req.method === 'POST') {
     const latest = [...issuedAttestations.values()].at(-1);
     if (!latest) {
-      marketFlash = '<div class="notice warn">还没有凭证，先签发。</div>';
+      sess.marketFlash = '<div class="notice warn">还没有凭证，先签发。</div>';
     } else {
       const payload = JSON.parse(JSON.stringify(latest.payload));
       payload.signatures = [payload.signatures[0]]; // 抽掉一份签名
@@ -911,7 +926,7 @@ const server = http.createServer(async (req, res) => {
       const header = { alg: 'Ed25519', typ: 'ATTESTATION', vc: '1.0', sigs: 2 };
       const tampered = b64u(canonicalJson(header)) + '.' + b64u(canonicalJson(payload));
       const r = attestations.verify(tampered);
-      marketFlash = `<div class="notice ${r.ok ? 'ok' : 'bad'}"><strong>抽掉一份签名后验证：${r.ok ? '通过（不该发生！）' : '失败 ✓'}</strong> ${esc(r.reason ?? '')}<br>双签缺一不可：单方面的「我完成了」不算证据，双方都签才算。</div>`;
+      sess.marketFlash = `<div class="notice ${r.ok ? 'ok' : 'bad'}"><strong>抽掉一份签名后验证：${r.ok ? '通过（不该发生！）' : '失败 ✓'}</strong> ${esc(r.reason ?? '')}<br>双签缺一不可：单方面的「我完成了」不算证据，双方都签才算。</div>`;
     }
     res.writeHead(302, { Location: '/attest' });
     return res.end();
