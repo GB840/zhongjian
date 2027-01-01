@@ -1,0 +1,24 @@
+{
+  "name": "zhongjian",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "中见 ZhongJian —— AI 分身撮合与公证网络：分身办事、真人主权、公证锚定。可验证身份、授权委托、审批闸门、结算与仲裁",
+  "scripts": {
+    "test": "node --test",
+    "demo": "node examples/closed-loop.js",
+    "demo:travel": "node examples/travel-reschedule.js",
+    "demo:p2p": "node examples/p2p-demo.js",
+    "demo:a2a": "node examples/a2a-demo.js",
+    "demo:gate": "node examples/gate-demo.js",
+    "demo:escrow": "node examples/marketplace-demo.js",
+    "demo:market": "node examples/task-market-demo.js",
+    "demo:attest": "node examples/attestation-demo.js",
+    "serve": "node server/app.js",
+    "serve:notary": "node server/notary-app.js",
+    "smoke": "node scripts/smoke.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
