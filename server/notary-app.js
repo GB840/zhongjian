@@ -20,7 +20,9 @@ const STATUS_BY_CODE = {
   E_NOTARY_KEY_CONFLICT: 409,
   E_ANCHOR_CONFLICT: 409,
   E_ANCHOR_REWIND: 409,
-  E_RECEIPT_CONFLICT: 409
+  E_RECEIPT_CONFLICT: 409,
+  E_MAIL_INVALID: 400,
+  E_MAIL_NOT_FOUND: 404
 };
 
 function json(res, status, payload) {
@@ -115,6 +117,48 @@ export function createNotaryServer({ notary = new TrustNotary() } = {}) {
       const inspectMatch = path.match(/^\/inspect\/([^/]+)$/);
       if (inspectMatch && method === 'GET') {
         return json(res, 200, notary.inspect(decodeURIComponent(inspectMatch[1])));
+      }
+
+      // ── 邮局：离线信箱 + 在线心跳（只暂存已签信封，不碰私钥、不改内容） ──
+
+      const mailAckMatch = path.match(/^\/mailbox\/([^/]+)\/ack$/);
+      if (mailAckMatch && method === 'POST') {
+        const b = await readJson(req);
+        return json(res, 200, notary.ackMail(decodeURIComponent(mailAckMatch[1]), b.message_id));
+      }
+
+      const mailMatch = path.match(/^\/mailbox\/([^/]+)$/);
+      if (mailMatch) {
+        const agentId = decodeURIComponent(mailMatch[1]);
+        if (method === 'POST') {
+          const b = await readJson(req);
+          return json(
+            res,
+            200,
+            notary.enqueueMail({
+              to: agentId,
+              from: b.from ?? null,
+              kind: b.kind ?? 'envelope',
+              body: b.body,
+              ttlMs: b.ttl_ms
+            })
+          );
+        }
+        if (method === 'GET') {
+          return json(res, 200, { messages: notary.listMail(agentId) });
+        }
+      }
+
+      const presenceMatch = path.match(/^\/presence\/([^/]+)$/);
+      if (presenceMatch) {
+        const agentId = decodeURIComponent(presenceMatch[1]);
+        if (method === 'POST') {
+          const b = await readJson(req);
+          return json(res, 200, notary.heartbeat(agentId, { status: b.status ?? 'ONLINE', ttlMs: b.ttl_ms }));
+        }
+        if (method === 'GET') {
+          return json(res, 200, notary.presenceOf(agentId));
+        }
       }
 
       return json(res, 404, {

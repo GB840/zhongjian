@@ -19,6 +19,8 @@ export {
   EXT_TRUST_ENVELOPE
 } from './a2a.js';
 export { TerminalAgent } from './agentkit.js';
+export { TerminalDaemon } from './daemon.js';
+export { MailboxStore, MAIL_KINDS, DEFAULT_MAIL_TTL_MS, DEFAULT_PRESENCE_TTL_MS } from './mailbox.js';
 export { TrustGate } from './gate.js';
 export { EscrowRegistry, ESCROW_TRANSITIONS, ARBITRATION_DECISIONS } from './escrow.js';
 export { AttestationRegistry, ATTESTABLE_OUTCOMES } from './attestation.js';

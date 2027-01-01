@@ -5,13 +5,14 @@
 > 本项目是「AI 分身撮合网络」的信任底座：中见层（notary + 终端 SDK）的当前实现。
 
 ```bash
-node --test                      # 79 个用例（…+ A2A 6 + Gate 7 + 任务市场 8 + 存证凭证 10）
+node --test                      # 87 个用例（…+ 任务市场 8 + 存证凭证 10 + 离线唤醒 8）
 node examples/closed-loop.js     # 信任层闭环演示
 node examples/travel-reschedule.js   # 差旅改期场景 7 个分支演示
 node examples/p2p-demo.js        # 端云混合双终端演示（规则天花板/收据回签/篡改检出）
 node examples/marketplace-demo.js   # escrow 担保交易演示（接单→托管→交付→验收→放款 / 争议退款）
 node examples/task-market-demo.js   # 任务市场演示（挂牌→报价→成单→担保交付→评分→信誉排序）
 node examples/attestation-demo.js    # 可验证存证凭证演示（双签签发→换平台离线验证→篡改检出→交付物复验）
+node examples/daemon-demo.js     # 终端常驻/离线唤醒演示（对方关机投信→开机补收→回执→回签闭环）
 node examples/a2a-demo.js        # A2A v1.0 跨机演示（发现→闭环→天花板→调包检出，三真实 HTTP 服务）
 node examples/gate-demo.js       # Gate 接线演示（AOS 执行体执行前问判定：放行/弹真人/硬拒/验签）
 
@@ -64,14 +65,16 @@ src/
   escrow.js          EscrowRegistry：担保交易状态机（找活→接单→托管→交付→验收→放款/退款）
   market.js          TaskMarket：任务市场（卖方挂牌/需求板/报价/信誉排序，成单落 escrow）
   attestation.js     AttestationRegistry：可验证存证凭证（双签+交付物哈希绑定，换平台离线可验）
+  mailbox.js         MailboxStore：公证处"邮局"角色（存转发离线信箱 + 在线心跳）
+  daemon.js          TerminalDaemon：终端常驻服务（心跳+轮询收信+离线唤醒，两端不同时在线也能闭环）
   scenarios/
     travel.js        垂直场景：差旅改期（业务规则 + 供应商附加条件 + 重新授权）
 server/app.js        差旅改期演练服务（零依赖 HTTP，5 个身份可并行演练）
 server/notary-app.js trust-notary 公证处 HTTP 服务（零依赖 JSON API）
 server/gate-app.js   trust-gate 统一判定点 HTTP 服务（AOS 侧接线口）
 scripts/smoke.js     HTTP 层冒烟测试
-test/                79 个用例
-examples/            八个可运行演示
+test/                87 个用例
+examples/            九个可运行演示
 docs/
   信任层最小方案.md   完整设计（模型、状态机、合规映射、生产化路线、30 天计划）
   场景-差旅改期.md    场景设计、失败模式、真人验证脚本与判定标准

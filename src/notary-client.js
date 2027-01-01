@@ -108,6 +108,39 @@ export class NotaryClient {
     return this._get('/inspect/' + encodeURIComponent(agentId));
   }
 
+  // ── 邮局：离线信箱 + 在线心跳（HTTP 版，与 TrustNotary 同形状） ──
+
+  async enqueueMail({ to, from = null, kind = 'envelope', body, ttlMs = undefined }) {
+    return this._post('/mailbox/' + encodeURIComponent(to), {
+      from,
+      kind,
+      body,
+      ttl_ms: ttlMs
+    });
+  }
+
+  async listMail(agentId) {
+    const { messages } = await this._get('/mailbox/' + encodeURIComponent(agentId));
+    return Array.isArray(messages) ? messages : [];
+  }
+
+  async ackMail(agentId, messageId) {
+    return this._post('/mailbox/' + encodeURIComponent(agentId) + '/ack', {
+      message_id: messageId
+    });
+  }
+
+  async heartbeat(agentId, { status = 'ONLINE', ttlMs = undefined } = {}) {
+    return this._post('/presence/' + encodeURIComponent(agentId), {
+      status,
+      ttl_ms: ttlMs
+    });
+  }
+
+  async presenceOf(agentId) {
+    return this._get('/presence/' + encodeURIComponent(agentId));
+  }
+
   // ── 与 TrustNotary 同形状的同步读（走缓存） ──
 
   ruleOf(agentId) {

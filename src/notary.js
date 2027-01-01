@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { TrustError } from './errors.js';
 import { canonicalJson, nowIso, newId } from './util.js';
 import { AuditChain } from './audit.js';
+import { MailboxStore } from './mailbox.js';
 
 const HASH_RE = /^[0-9a-f]{64}$/;
 
@@ -21,7 +22,7 @@ const HASH_RE = /^[0-9a-f]{64}$/;
  *  防不住作恶的第一秒，但保证作恶必留痕、必被检出。
  */
 export class TrustNotary {
-  constructor() {
+  constructor({ now } = {}) {
     const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
     this._privateKey = privateKey;
     this.publicJwk = publicKey.export({ format: 'jwk' });
@@ -34,6 +35,34 @@ export class TrustNotary {
     this.anchorHeads = new Map();
     /** request_id -> { request_id, receipt_hash, signatures: Map(by->sig), at } */
     this.receipts = new Map();
+    /** 邮局：离线信箱 + 在线心跳（收转发队列，不碰私钥、不改信封内容） */
+    this.mailbox = new MailboxStore({
+      audit: this.audit,
+      requireAgent: (id) => this.requireAgent(id),
+      now
+    });
+  }
+
+  // ── 邮局接口（与 HTTP 客户端 NotaryClient 同形状） ──
+
+  enqueueMail({ to, from = null, kind = 'envelope', body, ttlMs = undefined }) {
+    return this.mailbox.enqueue({ to, from, kind, body, ttlMs: ttlMs ?? undefined });
+  }
+
+  listMail(agentId) {
+    return this.mailbox.list(agentId);
+  }
+
+  ackMail(agentId, messageId) {
+    return this.mailbox.ack(agentId, messageId);
+  }
+
+  heartbeat(agentId, { status = 'ONLINE', ttlMs = undefined } = {}) {
+    return this.mailbox.heartbeat(agentId, { status, ttlMs: ttlMs ?? undefined });
+  }
+
+  presenceOf(agentId) {
+    return this.mailbox.presence(agentId);
   }
 
   sign(data) {

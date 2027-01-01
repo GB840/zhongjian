@@ -14,6 +14,7 @@
     "demo:escrow": "node examples/marketplace-demo.js",
     "demo:market": "node examples/task-market-demo.js",
     "demo:attest": "node examples/attestation-demo.js",
+    "demo:daemon": "node examples/daemon-demo.js",
     "serve": "node server/app.js",
     "serve:notary": "node server/notary-app.js",
     "smoke": "node scripts/smoke.js"
