@@ -35,10 +35,12 @@ async function main() {
 
   console.log('① 选择身份（王芳）');
   const home = await call('/switch?t=wang');
-  check('重定向回首页', home.status === 302 && home.location === '/', 'status ' + home.status);
-  const page = await call('/');
-  check('首页渲染出行程', page.text.includes('王芳') && page.text.includes('MU'), '');
-  check('首页显示分身与授权', page.text.includes('出行助理') && page.text.includes('单笔上限'), '');
+  check('重定向到差旅页', home.status === 302 && home.location === '/travel', 'status ' + home.status + ' → ' + home.location);
+  const page = await call('/travel');
+  check('差旅页渲染出行程', page.text.includes('王芳') && page.text.includes('MU'), '');
+  check('差旅页显示分身与授权', page.text.includes('出行助理') && page.text.includes('单笔上限'), '');
+  const lobby = await call('/');
+  check('根路径是场景门厅（三个入口）', lobby.text.includes('/travel') && lobby.text.includes('/market') && lobby.text.includes('/attest'), '');
 
   console.log('\n② 起飞前 20 小时改期 → 应收改签费并要求本人确认');
   const fee = await call('/reschedule', {
@@ -91,7 +93,7 @@ async function main() {
       require_human_over: '1500'
     }
   });
-  check('重新授权跳转回首页', auth.status === 302, 'status ' + auth.status);
+  check('重新授权跳转回差旅页', auth.status === 302 && auth.location === '/travel', 'status ' + auth.status + ' → ' + auth.location);
   const clock = await call('/clock', { method: 'POST', form: { clock: 'FREE' } });
   check('切换模拟时间', clock.status === 302, 'status ' + clock.status);
   const after = await call('/reschedule', {
@@ -116,8 +118,8 @@ async function main() {
 
   console.log('\n⑨ 真人验证入口：从零开始');
   const fresh = await call('/start?t=liu');
-  check('重定向回首页', fresh.status === 302, 'status ' + fresh.status);
-  const freshHome = await call('/');
+  check('重定向到差旅页', fresh.status === 302 && fresh.location === '/travel', 'status ' + fresh.status + ' → ' + fresh.location);
+  const freshHome = await call('/travel');
   check('显示尚未授权', freshHome.text.includes('还没有任何授权'), '');
   const blocked = await call('/reschedule', {
     method: 'POST',

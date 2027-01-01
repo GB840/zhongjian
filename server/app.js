@@ -959,7 +959,7 @@ const server = http.createServer(async (req, res) => {
         require_human_over: num('require_human_over', 300)
       }
     });
-    res.writeHead(302, { Location: '/' });
+    res.writeHead(302, { Location: '/travel' });
     return res.end();
   }
 
@@ -967,7 +967,7 @@ const server = http.createServer(async (req, res) => {
     const form = await readBody(req);
     const mode = form.get('clock');
     if (['FREE', 'FEE', 'CUTOFF'].includes(mode)) session.mode = mode;
-    res.writeHead(302, { Location: '/' });
+    res.writeHead(302, { Location: '/travel' });
     return res.end();
   }
 
