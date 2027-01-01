@@ -1,11 +1,12 @@
 import http from 'node:http';
-import { TrustLayer } from '../src/index.js';
-import { TravelScenario, CABIN_LABEL } from '../src/scenarios/travel.js';
+import { TrustLayer, TrustNotary } from '../src/index.js';
+import { TravelScenario, CABIN_LABEL, NOTARY_RULE_LIMITS } from '../src/scenarios/travel.js';
 import { nowIso } from '../src/util.js';
 
 const PORT = Number(process.env.PORT || 8787);
 const trust = new TrustLayer();
-const scenario = new TravelScenario({ trust });
+const notary = new TrustNotary();
+const scenario = new TravelScenario({ trust, notary });
 const sessions = new Map();
 
 const CSS = `
@@ -61,7 +62,7 @@ function esc(value) {
 
 function layout(title, body, traveler) {
   const nav = traveler
-    ? `<div class="nav"><a href="/">行程</a><a href="/authorize">授权</a><a href="/approvals">审批中心</a><a href="/audit">审计链</a><span style="margin-left:auto">当前身份：${esc(traveler.name)}</span></div>`
+    ? `<div class="nav"><a href="/">行程</a><a href="/authorize">授权</a><a href="/approvals">审批中心</a><a href="/audit">审计链</a><a href="/notary">公证处</a><span style="margin-left:auto">当前身份：${esc(traveler.name)}</span></div>`
     : '';
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body><div class="wrap">${nav}${body}</div></body></html>`;
 }
@@ -111,6 +112,12 @@ function homePage(traveler, mode, flash) {
     .map((c) => `<option value="${c}">${esc(CABIN_LABEL[c] ?? c)}</option>`)
     .join('');
 
+  const rule = traveler.terminal?.signedRule;
+  const ruleCard = rule
+    ? `
+  <div class="row"><span class="k">公证规则天花板</span><span class="v">单笔 ≤ ¥${rule.limits.max_amount_per_action} · 累计 ≤ ¥${rule.limits.max_total_amount}</span></div>
+  <div class="row"><span class="k">规则编号</span><span class="v"><code>${esc(rule.rule_id)}</code>（公证处签名下发，本地改不了，超了直接拒绝、审批也没用）</span></div>`
+    : '';
   const authorizationCard = d
     ? `
   <h2 style="margin-top:0">3 · 分身与授权</h2>
@@ -122,6 +129,7 @@ function homePage(traveler, mode, flash) {
   <div class="row"><span class="k">已用</span><span class="v">¥${d.spent.total_amount} / ${d.spent.actions} 次</span></div>
   <div class="row"><span class="k">自动放行 / 必人工</span><span class="v">&lt; ¥${d.approval_policy.auto_approve_under} / &gt; ¥${d.approval_policy.require_human_over}</span></div>
   <div class="row"><span class="k">可信对手方</span><span class="v">仅 航司代理分身</span></div>
+  ${ruleCard}
   <div class="actions"><a href="/authorize"><button>调整授权额度</button></a></div>
 `
     : `
@@ -226,6 +234,7 @@ function authorizePage(traveler) {
 <div class="card">
   <h2 style="margin-top:0">不可协商的部分</h2>
   <ul class="muted">
+    <li>公证处签发的规则天花板（单笔 ≤ ¥${NOTARY_RULE_LIMITS.max_amount_per_action} · 累计 ≤ ¥${NOTARY_RULE_LIMITS.max_total_amount}）比这里的任何数字都硬——你把授权调到再高，超过天花板的请求也会被直接拒绝，不会变成等你确认的请求。</li>
     <li>分身永远不能以「我是本人」的身份对外说话，出站内容必须带 AI 标识。</li>
     <li>超出额度一律直接拒绝，不会变成一个等你点确认的请求。</li>
     <li>子授权只能比你给的更小，不能更大。</li>
@@ -269,6 +278,32 @@ function requestPage(request) {
   const rows = request.timeline
     .map((t) => `<tr><td>${esc(t.at.slice(11, 19))}</td><td>${esc(t.event)}</td><td><code>${esc(JSON.stringify(t.detail).slice(0, 120))}</code></td></tr>`)
     .join('');
+
+  // 新栈证据：Gate 六关判定 + 信封收据双签 + 审计链锚定
+  const decision = scenario.gateDecisions.get(request.request_id);
+  const proof = scenario.chainProofs.get(request.request_id);
+  const gateTag = { ALLOW: 'ok', REQUIRE_APPROVAL: 'warn', DENY: 'bad' };
+  const gateCard = decision
+    ? `
+<div class="card">
+  <h2 style="margin-top:0">统一判定点（六关）</h2>
+  <div class="row"><span class="k">结论</span><span class="v"><span class="tag ${gateTag[decision.decision] ?? ''}">${esc(decision.decision)}</span> · ${esc(decision.reason)}</span></div>
+  <div class="row"><span class="k">判定签名</span><span class="v"><code>${esc(decision.signature.slice(0, 24))}…</code>（分身私钥签署，事后不可改判）</span></div>
+  <table><thead><tr><th>关卡</th><th>结果</th><th>证据</th></tr></thead><tbody>
+    ${decision.checks.map((c) => `<tr><td>${esc(c.check)}</td><td>${c.ok ? '<span class="tag ok">过</span>' : '<span class="tag bad">拒</span>'}</td><td>${esc(c.detail)}</td></tr>`).join('')}
+  </tbody></table>
+</div>`
+    : '';
+  const proofCard = proof
+    ? `
+<div class="card">
+  <h2 style="margin-top:0">可验证证据（公证处存证）</h2>
+  <div class="row"><span class="k">收据哈希</span><span class="v"><code>${esc(proof.receipt_hash.slice(0, 32))}…</code></span></div>
+  <div class="row"><span class="k">双签</span><span class="v">${proof.signatures.map((s) => `<code>${esc(s.by)}</code>`).join(' + ')}（执行方签 + 发起方回签）</span></div>
+  ${proof.anchors.length ? `<div class="row"><span class="k">审计链锚定</span><span class="v">seq ${proof.anchors[0].seq} · <code>${esc(String(proof.anchors[0].head_hash).slice(0, 24))}…</code></span></div>` : ''}
+</div>`
+    : '';
+
   return `
 <h1>请求详情</h1>
 <p class="sub"><code>${esc(request.request_id)}</code></p>
@@ -281,9 +316,52 @@ function requestPage(request) {
   ${request.result ? `<div class="row"><span class="k">出票结果</span><span class="v"><code>${esc(JSON.stringify(request.result.output))}</code></span></div>` : ''}
   ${request.settlement ? `<div class="row"><span class="k">结算</span><span class="v">¥${request.settlement.amount} · ${esc(request.settlement.receipt_ref ?? '')}</span></div>` : ''}
 </div>
+${gateCard}
+${proofCard}
 <div class="card">
   <h2 style="margin-top:0">时间线</h2>
   <table><thead><tr><th>时间</th><th>事件</th><th>详情</th></tr></thead><tbody>${rows}</tbody></table>
+</div>
+<p><a href="/">回到行程</a></p>
+`;
+}
+
+function notaryPage() {
+  const agents = Array.from(notary.agentRegistry.values());
+  const rules = Array.from(notary.signedRules.values());
+  const receipts = Array.from(notary.receipts.values());
+  const anchors = Array.from(notary.anchorHeads.entries());
+  const keyFp = Buffer.from(JSON.stringify(notary.publicJwk)).toString('base64').slice(0, 20);
+  const ruleRows = rules
+    .map((s) => `<tr><td><code>${esc(s.rule.agent_id)}</code></td><td><code>${esc(s.rule.rule_id)}</code></td><td>单笔 ≤ ¥${s.rule.limits?.max_amount_per_action ?? '∞'} · 累计 ≤ ¥${s.rule.limits?.max_total_amount ?? '∞'}</td></tr>`)
+    .join('');
+  const anchorRows = anchors
+    .map(([agentId, list]) => `<tr><td><code>${esc(agentId)}</code></td><td>${list.length} 个锚点 · 最新 seq ${list[list.length - 1]?.seq ?? '-'}</td></tr>`)
+    .join('');
+  const receiptRows = receipts
+    .map((r) => `<tr><td><code>${esc(r.request_id)}</code></td><td><code>${esc(r.receipt_hash.slice(0, 24))}…</code></td><td>${r.signatures.size} 个签名${r.signatures.size === 2 ? ' <span class="tag ok">双签完整</span>' : ''}</td></tr>`)
+    .join('');
+  return `
+<h1>公证处</h1>
+<p class="sub">只做四件事：登记簿 / 规则签名下发 / 收据见证 / 哈希锚定 —— 不碰内容、不碰动作、不持用户私钥。</p>
+<div class="card">
+  <div class="row"><span class="k">公钥指纹</span><span class="v"><code>${esc(keyFp)}…</code>（验规则与存证签名都用它）</span></div>
+  <div class="row"><span class="k">已登记分身</span><span class="v">${agents.length}</span></div>
+  <div class="row"><span class="k">已签发规则</span><span class="v">${rules.length}</span></div>
+  <div class="row"><span class="k">收据存证</span><span class="v">${receipts.length}</span></div>
+  <div class="row"><span class="k">锚定链头</span><span class="v">${anchors.length} 个分身</span></div>
+</div>
+<div class="card">
+  <h2 style="margin-top:0">规则天花板（签名下发，本地不可改）</h2>
+  ${ruleRows ? `<table><thead><tr><th>分身</th><th>规则编号</th><th>上限</th></tr></thead><tbody>${ruleRows}</tbody></table>` : '<p class="muted">还没有签发规则。</p>'}
+</div>
+<div class="card">
+  <h2 style="margin-top:0">收据存证</h2>
+  ${receiptRows ? `<table><thead><tr><th>请求</th><th>收据哈希</th><th>签名</th></tr></thead><tbody>${receiptRows}</tbody></table>` : '<p class="muted">还没有收据。</p>'}
+</div>
+<div class="card">
+  <h2 style="margin-top:0">锚定记录</h2>
+  ${anchorRows ? `<table><thead><tr><th>分身</th><th>锚点</th></tr></thead><tbody>${anchorRows}</tbody></table>` : '<p class="muted">还没有锚定。</p>'}
 </div>
 <p><a href="/">回到行程</a></p>
 `;
@@ -308,7 +386,7 @@ function auditPage() {
 
 function outcomeNotice(result) {
   if (result.outcome === 'DONE') {
-    return `<div class="notice ok"><strong>改好了。</strong>新票号 <code>${esc(result.ticket.ticket_no)}</code>，${esc(result.ticket.flight_no)} · ${esc(result.ticket.depart_at.slice(0, 16).replace('T', ' '))} · ${esc(result.ticket.cabin_label)}。全程在额度内，分身自己办完了。</div>`;
+    return `<div class="notice ok"><strong>改好了。</strong>新票号 <code>${esc(result.ticket.ticket_no)}</code>，${esc(result.ticket.flight_no)} · ${esc(result.ticket.depart_at.slice(0, 16).replace('T', ' '))} · ${esc(result.ticket.cabin_label)}。全程在额度内，分身自己办完了。<a href="/requests/${esc(result.request.request_id)}">看全程证据 →</a></div>`;
   }
   if (result.outcome === 'PENDING_APPROVAL') {
     return `<div class="notice warn"><strong>要你点头。</strong>${esc(result.reason)}<br>改签费 ¥${result.quote.change_fee} ＋ 舱位差价 ¥${result.quote.fare_diff} ＝ 合计 ¥${result.quote.total}。<a href="/approvals">去审批中心 →</a></div>`;
@@ -317,7 +395,8 @@ function outcomeNotice(result) {
     return `<div class="notice bad"><strong>分身没有授权，什么都不能做。</strong>${esc(result.reason)}<br><a href="/authorize">去看它要什么权限 →</a></div>`;
   }
   if (result.outcome === 'DENIED') {
-    return `<div class="notice bad"><strong>分身被你的授权挡住了。</strong>${esc(result.reason)}<br>这不是航司不让改，是你的授权不够。<a href="/authorize">调整授权额度 →</a></div>`;
+    const byNotary = /公证规则|天花板/.test(result.reason ?? '');
+    return `<div class="notice bad"><strong>${byNotary ? '公证处拦下了这笔交易。' : '分身被你的授权挡住了。'}</strong>${esc(result.reason)}<br>${byNotary ? '公证规则天花板比你的授权更硬——本地授权调多高都没用，审批也救不了。这不是锅，是保护。' : '这不是航司不让改，是你的授权不够。'}<a href="/authorize">看授权与规则 →</a></div>`;
   }
   return `<div class="notice info"><strong>这件事做不了。</strong>${esc(result.reason)}<br>这是航司规则，和你的授权无关——放宽授权也没用。</div>`;
 }
@@ -452,6 +531,11 @@ const server = http.createServer(async (req, res) => {
   if (path === '/audit' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     return res.end(layout('审计链', auditPage(), traveler));
+  }
+
+  if (path === '/notary' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end(layout('公证处', notaryPage(), traveler));
   }
 
   if (path === '/api/state' && req.method === 'GET') {

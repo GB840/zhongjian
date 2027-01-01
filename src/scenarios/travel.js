@@ -1,4 +1,6 @@
 import { nowIso, newId } from '../util.js';
+import { TerminalAgent } from '../agentkit.js';
+import { TrustGate } from '../gate.js';
 
 /**
  * 垂直场景：差旅改期。
@@ -103,10 +105,23 @@ function hashCode(str) {
   return hash;
 }
 
+/** 公证规则天花板：差旅改期场景的统一上限（所有旅客分身一致）。
+ *  本地授权可以被主人调高，但这份由公证处签名下发的天花板本地改不了——
+ *  超过它的请求直接 DENY 且【不可审批】（网页上选公务舱+收费窗口即可亲眼验证）。 */
+export const NOTARY_RULE_LIMITS = Object.freeze({ max_amount_per_action: 1200, max_total_amount: 2400 });
+
 export class TravelScenario {
-  constructor({ trust, now = () => new Date(), travelers = DEFAULT_TRAVELERS } = {}) {
+  constructor({ trust, notary = null, now = () => new Date(), travelers = DEFAULT_TRAVELERS } = {}) {
     this.trust = trust;
+    this.notary = notary;
     this.now = now;
+    /** travelerId -> TrustGate（统一判定点，notary 存在时启用） */
+    this.gates = new Map();
+    /** request_id -> gate.evaluate() 判定（含六关 checks 与判定签名，供网页展示） */
+    this.gateDecisions = new Map();
+    /** request_id -> { receipt_hash, signatures, anchors }（信封执行后的可验证证据） */
+    this.chainProofs = new Map();
+
     this.supplierAnchor = trust.anchors.register({
       anchorId: 'anc_supplier',
       type: 'enterprise_credit',
@@ -121,6 +136,19 @@ export class TravelScenario {
       capabilities: ['quote_change', 'issue_ticket']
     });
     this.supplier = new SupplierSimulator({ trust, agent: this.supplierAgent, anchor: this.supplierAnchor });
+
+    // 新栈（notary 存在时）：执行方也在公证处登记 + 建执行方终端（私钥即此进程内密钥对）。
+    if (this.notary) {
+      const card = trust.agents.card(this.supplierAgent.agent_id);
+      this.notary.registerAgent({
+        agentId: card.agent_id,
+        ownerPrincipal: card.owner_principal,
+        publicKey: card.public_key
+      });
+      this.supplierCard = card;
+      this.supplierTerminal = new TerminalAgent({ trust, agentId: this.supplierAgent.agent_id, notary });
+    }
+
     this.travelers = new Map();
     for (const config of travelers) {
       this.travelers.set(config.id, this.seedTraveler(config));
@@ -173,7 +201,26 @@ export class TravelScenario {
     };
     const flights = buildFlights(config.date, config.fare);
     booking.flight_no = flights[0].flight_no;
-    return { id: config.id, name: config.name, principal: config.principal, agent, credential, delegation, booking, flights };
+
+    // 新栈：分身登记到公证处 + 接受公证规则天花板 + 建统一判定点。
+    let terminal = null;
+    if (this.notary) {
+      const card = this.trust.agents.card(agent.agent_id);
+      this.notary.registerAgent({
+        agentId: card.agent_id,
+        ownerPrincipal: card.owner_principal,
+        publicKey: card.public_key
+      });
+      terminal = new TerminalAgent({ trust: this.trust, agentId: agent.agent_id, notary: this.notary });
+      terminal.acceptSignedRule(this.notary.issueRule({
+        agent_id: agent.agent_id,
+        name: '差旅改期 · 公证规则天花板',
+        limits: { ...NOTARY_RULE_LIMITS }
+      }));
+      this.gates.set(agent.agent_id, new TrustGate({ trust: this.trust, agentId: agent.agent_id, notary: this.notary }));
+    }
+
+    return { id: config.id, name: config.name, principal: config.principal, agent, credential, delegation, booking, flights, terminal };
   }
 
   traveler(travelerId) {
@@ -235,6 +282,28 @@ export class TravelScenario {
     const additionalApprovals = local.requires_human_confirmation
       ? ['航司收取改签费，要求本人确认接受']
       : [];
+
+    // 新栈：动作放行前先过统一判定点（六关 + 判定签名 + 公证天花板）。
+    // Gate 的 DENY（尤其公证天花板）转成 decisionOverride 硬拒绝——审批救不了；
+    // ALLOW / REQUIRE_APPROVAL 仍由 requests.create 的权威判定落状态机，两边语义一致。
+    let gateDecision = null;
+    let decisionOverride = null;
+    if (this.notary) {
+      gateDecision = await this.gates.get(traveler.agent.agent_id).evaluate({
+        action: 'issue_ticket',
+        resource: 'booking:' + traveler.booking.booking_id,
+        amount: local.total,
+        params: { disclosure: this.trust.disclosure.build(this.supplierAgent.agent_id) },
+        delegationId: traveler.delegation.delegation_id,
+        credentialCompact: traveler.credential.compact,
+        counterpartyAgentId: this.supplierAgent.agent_id,
+        additionalApprovals
+      });
+      if (gateDecision.decision === 'DENY') {
+        decisionOverride = gateDecision.reason + '（Gate 判定 ' + gateDecision.code + '，不可审批）';
+      }
+    }
+
     const request = this.trust.requests.create({
       initiatorAgentId: traveler.agent.agent_id,
       executorAgentId: this.supplierAgent.agent_id,
@@ -255,8 +324,10 @@ export class TravelScenario {
       credentialCompact: traveler.credential.compact,
       counterpartyAgentId: this.supplierAgent.agent_id,
       additionalApprovals,
+      decisionOverride,
       at
     });
+    if (gateDecision) this.gateDecisions.set(request.request_id, gateDecision);
     if (request.status === 'DENIED') {
       return { outcome: 'DENIED', kind: 'AUTHORITY', reason: request.decision_reason, request, quote: local };
     }
@@ -278,16 +349,18 @@ export class TravelScenario {
     const traveler = this.traveler(travelerId);
     const request = this.trust.requests.require(requestId);
     await this.trust.requests.execute(requestId, {
-      handler: async () => {
-        const flight = traveler.flights.find((f) => f.flight_id === request.params.new_flight);
-        const ticket = this.supplier.issueTicket({ booking: traveler.booking, flight, cabin: request.params.cabin });
-        traveler.booking.status = 'REISSUED';
-        traveler.booking.ticket_no = ticket.ticket_no;
-        traveler.booking.cabin = request.params.cabin;
-        traveler.booking.depart_at = flight.depart_at;
-        traveler.booking.flight_no = flight.flight_no;
-        return ticket;
-      }
+      handler: this.notary
+        ? this._envelopeHandler(traveler)
+        : async () => {
+            const flight = traveler.flights.find((f) => f.flight_id === request.params.new_flight);
+            const ticket = this.supplier.issueTicket({ booking: traveler.booking, flight, cabin: request.params.cabin });
+            traveler.booking.status = 'REISSUED';
+            traveler.booking.ticket_no = ticket.ticket_no;
+            traveler.booking.cabin = request.params.cabin;
+            traveler.booking.depart_at = flight.depart_at;
+            traveler.booking.flight_no = flight.flight_no;
+            return ticket;
+          }
     });
     this.trust.requests.settle(requestId, {
       amount: request.amount,
@@ -296,6 +369,33 @@ export class TravelScenario {
     });
     const final = this.trust.requests.require(requestId);
     return { request: final, ticket: final.result.output, quote: { total: request.amount } };
+  }
+
+  /** 新栈执行路径：信封协议 —— 发起方签名 → 执行方验签+执行+签收据 → 发起方回签 → 双方锚定。 */
+  _envelopeHandler(traveler) {
+    return async (request) => {
+      const tAgent = traveler.terminal;
+      const envelope = tAgent.buildEnvelope(request);
+      const { receipt, receiptHash } = await this.supplierTerminal.executeFor(envelope, async (payload) => {
+        const flight = traveler.flights.find((f) => f.flight_id === payload.params.new_flight);
+        const ticket = this.supplier.issueTicket({ booking: traveler.booking, flight, cabin: payload.params.cabin });
+        traveler.booking.status = 'REISSUED';
+        traveler.booking.ticket_no = ticket.ticket_no;
+        traveler.booking.cabin = payload.params.cabin;
+        traveler.booking.depart_at = flight.depart_at;
+        traveler.booking.flight_no = flight.flight_no;
+        return ticket;
+      });
+      await tAgent.verifyAndCountersign({ receipt, receiptHash, executorCard: this.supplierCard });
+      await tAgent.anchorToNotary();
+      const stored = this.notary.receiptOf(request.request_id);
+      this.chainProofs.set(request.request_id, {
+        receipt_hash: receiptHash,
+        signatures: stored?.signatures ?? [],
+        anchors: (this.notary.anchorHeads.get(tAgent.agentId) ?? []).slice(-1)
+      });
+      return receipt.output;
+    };
   }
 
   approve(requestId, { approverId, decision, note = '' }) {

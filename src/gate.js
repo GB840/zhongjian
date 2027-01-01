@@ -64,7 +64,8 @@ export class TrustGate {
     params = {},
     delegationId = null,
     credentialCompact = null,
-    counterpartyAgentId = null
+    counterpartyAgentId = null,
+    additionalApprovals = []
   } = {}) {
     if (!action) {
       throw new TrustError('E_GATE_INVALID', 'evaluate 需要 action');
@@ -118,6 +119,14 @@ export class TrustGate {
       } else if (d.decision === 'REQUIRE_APPROVAL') {
         needsHuman = true;
         humanReason = d.reason;
+      }
+      // 供应商/对手方的"必须本人确认"要求也是动作输入的一部分：
+      // 即便额度内自动放行，只要对手方要求真人确认，结论就必须是 REQUIRE_APPROVAL，
+      // 与 requests.create 的权威判定保持一致（否则 Gate 会放行一笔本来要等人的交易）。
+      if (!failed && !needsHuman && Array.isArray(additionalApprovals) && additionalApprovals.length > 0) {
+        needsHuman = true;
+        humanReason = additionalApprovals[0];
+        add('delegation', true, '对手方要求本人确认：' + additionalApprovals[0] + '（升级为需人工审批）');
       }
     }
 

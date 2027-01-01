@@ -5,7 +5,7 @@
 > 本项目是「AI 分身撮合网络」的信任底座：中见层（notary + 终端 SDK）的当前实现。
 
 ```bash
-node --test                      # 96 个用例（…+ 落盘 5 + 鉴权 4）
+node --test                      # 102 个用例（…+ 落盘 5 + 鉴权 4 + 新栈场景 6）
 node examples/closed-loop.js     # 信任层闭环演示
 node examples/travel-reschedule.js   # 差旅改期场景 7 个分支演示
 node examples/p2p-demo.js        # 端云混合双终端演示（规则天花板/收据回签/篡改检出）
@@ -16,7 +16,7 @@ node examples/daemon-demo.js     # 终端常驻/离线唤醒演示（对方关�
 node examples/a2a-demo.js        # A2A v1.0 跨机演示（发现→闭环→天花板→调包检出，三真实 HTTP 服务）
 node examples/gate-demo.js       # Gate 接线演示（AOS 执行体执行前问判定：放行/弹真人/硬拒/验签）
 
-node server/app.js               # 差旅改期演练服务 → http://localhost:8787
+node server/app.js               # 差旅改期演练服务 → http://localhost:8787（已接新栈：Gate 六关+公证天花板+收据双签+锚定，网页可亲眼验证）
 node scripts/smoke.js            # HTTP 层冒烟测试（16 项断言，需服务已启动）
 
 # 公证处节点（落盘 + 鉴权，重启不丢；缺 NOTARY_TOKEN 直接拒绝启动）
@@ -75,18 +75,19 @@ src/
   daemon.js          TerminalDaemon：终端常驻服务（心跳+轮询收信+离线唤醒，两端不同时在线也能闭环）
   scenarios/
     travel.js        垂直场景：差旅改期（业务规则 + 供应商附加条件 + 重新授权）
-server/app.js        差旅改期演练服务（零依赖 HTTP，5 个身份可并行演练）
+server/app.js        差旅改期演练服务（零依赖 HTTP，6 个身份可并行演练；走新栈全链路）
 server/notary-app.js trust-notary 公证处 HTTP 服务（零依赖 JSON API；Bearer 鉴权；可落盘）
-server/gate-app.js   trust-gate 统一判定点 HTTP 服务（AOS 侧接线口；Bearer 鉴权）
+server/gate-app.js   trust-gate 统一判定点 HTTP 服务（外部 agent 接线口；Bearer 鉴权）
 server/auth.js       服务层鉴权（assertToken fail-fast / bearerOk 常量时间比较）
 scripts/smoke.js     HTTP 层冒烟测试
-test/                96 个用例
+test/                102 个用例
 examples/            九个可运行演示
 docs/
   信任层最小方案.md   完整设计（模型、状态机、合规映射、生产化路线、30 天计划）
   场景-差旅改期.md    场景设计、失败模式、真人验证脚本与判定标准
   中和架构总设计.md   三层中和架构 + 端云混合部署形态（§5.6/§5.7/§6.6）
   合规对齐表.md       六个原语 ↔ 分布式数字身份规定 / 智能体实施意见 逐条对齐（含差距清单）
+  部署与接入指引.md   起节点 + 三种接入方式（进程内 SDK / HTTP / daemon 常驻）+ /evaluate 契约
 ```
 
 ## 端云混合拆分（2027-01-01）
@@ -159,6 +160,10 @@ trust.requests.settle(req.request_id, { amount: 1200, receiptRef: 'r-1' });
 ```
 
 ## 真人验证材料包（5 人 × 3 场）
+
+> 2027-01-02 起 `server/app.js` 已接新栈：每次改期先过 Gate 六关（含公证规则天花板，本地授权调多高都拦得住），
+> 执行走信封协议（发起方签名 → 执行方验签 → 收据 → 回签 → 双方锚定），请求详情页可直接展示
+> 六关证据、判定签名、收据双签与锚定记录，`/notary` 页可看公证处全部存证。被试看到的就是生产语义。
 
 ```bash
 powershell -ExecutionPolicy Bypass -File scripts\start-validation.ps1   # 一键起服务 + 打印被试入口链接
