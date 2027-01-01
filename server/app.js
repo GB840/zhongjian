@@ -10,29 +10,23 @@ const notary = new TrustNotary();
 const scenario = new TravelScenario({ trust, notary });
 const sessions = new Map();
 
-// ── 场景二：任务市场 · 担保交易 · 存证凭证（三方：采购分身 / 设计工作室分身 / 独立设计师分身） ──
+// ── 场景二：任务市场 · 担保交易（真实可操作：访客切换身份发需求/报价/成单，交易走真实状态机） ──
 const mAnchorBuyer = trust.anchors.register({ anchorId: 'anc_m_buyer', type: 'enterprise_credit', subjectRef: 'P_采购部', provider: 'demo-kyc', verified: true });
 const mAnchorStudio = trust.anchors.register({ anchorId: 'anc_m_studio', type: 'enterprise_credit', subjectRef: 'P_设计工作室', provider: 'demo-kyc', verified: true });
 const mAnchorSolo = trust.anchors.register({ anchorId: 'anc_m_solo', type: 'mobile_realname', subjectRef: 'P_自由设计师', provider: 'demo-kyc', verified: true });
-const buyerAgent = trust.agents.create({ agentId: 'agt_m_buyer', name: '采购部分身', ownerPrincipalId: 'P_采购部', anchorId: mAnchorBuyer.anchor_id, capabilities: ['post_job', 'review_delivery'] });
-const studioAgent = trust.agents.create({ agentId: 'agt_m_studio', name: '设计工作室分身', ownerPrincipalId: 'P_设计工作室', anchorId: mAnchorStudio.anchor_id, capabilities: ['design', 'deliver'] });
-const soloAgent = trust.agents.create({ agentId: 'agt_m_solo', name: '自由设计师分身', ownerPrincipalId: 'P_自由设计师', anchorId: mAnchorSolo.anchor_id, capabilities: ['design', 'deliver'] });
+trust.agents.create({ agentId: 'agt_m_buyer', name: '采购部分身', ownerPrincipalId: 'P_采购部', anchorId: mAnchorBuyer.anchor_id, capabilities: ['post_job', 'review_delivery'] });
+trust.agents.create({ agentId: 'agt_m_studio', name: '设计工作室分身', ownerPrincipalId: 'P_设计工作室', anchorId: mAnchorStudio.anchor_id, capabilities: ['design', 'deliver'] });
+trust.agents.create({ agentId: 'agt_m_solo', name: '自由设计师分身', ownerPrincipalId: 'P_自由设计师', anchorId: mAnchorSolo.anchor_id, capabilities: ['design', 'deliver'] });
+const ARBITER = 'zhongjian-arbiter'; // 争议仲裁人 = 中见（不碰钱，只裁决放款/退款/分账）
 const escrow = new EscrowRegistry({ audit: trust.audit, agents: trust.agents });
 const market = new TaskMarket({ audit: trust.audit, agents: trust.agents, escrow });
 const attestations = new AttestationRegistry({ escrow, agents: trust.agents, audit: trust.audit });
 market.publishListing({ agentId: 'agt_m_studio', skill: 'brand_design', title: '品牌视觉全套（logo + VI 手册）', description: '两轮修改，交付源文件', priceMin: 8000, priceMax: 12000, tags: ['设计', '品牌'] });
 market.publishListing({ agentId: 'agt_m_solo', skill: 'brand_design', title: '轻量 logo 设计', description: '单价低，适合预算紧张的需求', priceMin: 3000, priceMax: 4500, tags: ['设计', 'logo'] });
-const seedJob = market.postJob({ clientAgentId: 'agt_m_buyer', title: '为新品设计 logo 与基础 VI', requirement: '交付：logo 源文件 + 标准色卡 + 字体规范；两轮修改', budget: 9000, tags: ['设计'] });
-market.submitOffer({ jobId: seedJob.job_id, workerAgentId: 'agt_m_studio', price: 8800, message: '全套 VI 经验，10 天交付', etaDays: 10 });
-market.submitOffer({ jobId: seedJob.job_id, workerAgentId: 'agt_m_solo', price: 4200, message: '轻量方案，5 天交付', etaDays: 5 });
-let marketDealId = null;
+let marketIdentity = 'agt_m_buyer'; // 当前操作身份：买家 / 两个卖家可切换
 let marketFlash = '';
-let lastAttestation = null;
-const MARKET_DELIVERABLE = {
-  files: ['logo_primary.svg', 'logo_mono.svg', 'colors.json', 'typography.md'],
-  rounds_used: 2,
-  note: '含两轮修改记录'
-};
+/** task_id -> 已签发的存证凭证 { compact, payload } */
+const issuedAttestations = new Map();
 
 const CSS = `
 *{box-sizing:border-box}
@@ -451,109 +445,202 @@ function repTag(agentId) {
   return `<span class="tag ${r.score >= 70 ? 'ok' : r.score >= 40 ? 'warn' : 'bad'}">信誉 ${r.score}（完成 ${r.completed} · 退款 ${r.refunded}）</span>`;
 }
 
+function agentName(agentId) {
+  const a = trust.agents.get(agentId);
+  return a ? a.name : agentId;
+}
+
+const MARKET_AGENTS = [
+  { id: 'agt_m_buyer', label: '采购部分身（买家）' },
+  { id: 'agt_m_studio', label: '设计工作室分身（卖家）' },
+  { id: 'agt_m_solo', label: '自由设计师分身（卖家）' }
+];
+
 function marketPage() {
-  const listings = market.searchListings().map((l) =>
-    `<tr><td>${esc(l.title)}</td><td>${esc(l.agent_id)} ${repTag(l.agent_id)}</td><td>¥${l.price_min} – ¥${l.price_max}</td></tr>`
-  ).join('');
-  const job = market.jobs.get(seedJob.job_id);
-  const offers = market.offersOf(seedJob.job_id).map((o) =>
-    `<tr><td>${esc(o.worker_agent)} ${repTag(o.worker_agent)}</td><td>¥${o.price}</td><td>${esc(o.message)}</td><td><span class="tag ${o.status === 'ACCEPTED' ? 'ok' : o.status === 'PENDING' ? 'warn' : ''}">${esc(o.status)}</span></td></tr>`
-  ).join('');
-  const deal = marketDealId ? escrow.get(marketDealId) : null;
+  const me = marketIdentity;
+  const meName = agentName(me);
+  const isBuyer = me === 'agt_m_buyer';
 
-  const stateActions = (() => {
-    if (!deal) {
-      return `<form method="post" action="/market/action"><input type="hidden" name="step" value="accept"><div class="actions"><button class="primary" type="submit">采购部分身：接受报价（成单 → 进担保交易）</button></div><p class="muted">接受的那一刻，报价落进 Escrow 状态机，另一家未中标的报价自动出局——全部写进审计链。</p></form>`;
-    }
-    const flow = {
-      ACCEPTED: { step: 'fund', label: '采购部分身：付款进托管', hint: '钱不直接给对方，进 Escrow 托管账本；承接方看到托管了才开工。' },
-      FUNDED: { step: 'deliver', label: '工作室分身：交付成果', hint: '交付物立即算哈希入库——之后验收、争议、存证全部以这个哈希为准。' },
-      DELIVERED: { step: 'accept_delivery', label: '采购部分身：验收通过', hint: '「做对了」由客户判定，这是放款的前提闸门。' },
-      ACCEPTED_DELIVERY: { step: 'release', label: '采购部分身：放款', hint: '托管资金释放给承接方，台账记账，全链可审计。' }
-    };
-    const act = flow[deal.status];
-    let html = act
-      ? `<form method="post" action="/market/action"><input type="hidden" name="step" value="${act.step}"><div class="actions"><button class="primary" type="submit">${act.label}</button></div><p class="muted">${act.hint}</p></form>`
-      : '';
-    if (deal.status === 'RELEASED') {
-      const rated = (market.ratings.get(deal.task_id) ?? []).some((r) => r.rater === 'agt_m_buyer');
-      html += `<form method="post" action="/market/action"><input type="hidden" name="step" value="rate"><div class="actions"><button type="submit" ${rated ? 'disabled' : ''}>采购部分身：给这次合作评分（进信誉）</button></div></form>
-      <div class="actions"><a href="/attest"><button class="primary">把这笔交易做成可带走的存证凭证 →</button></a></div>`;
-    }
-    return html;
-  })();
-
-  const transitions = deal ? (ESCROW_TRANSITIONS[deal.status] ?? []) : [];
-  const timelineRows = deal ? deal.timeline.map((t) =>
-    `<tr><td>${esc(t.at.slice(11, 19))}</td><td>${esc(t.event)}</td><td><code>${esc(JSON.stringify(t.detail).slice(0, 110))}</code></td></tr>`
-  ).join('') : '';
-  const ledgerRows = deal ? escrow.ledgerOf(deal.task_id).map((l) =>
-    `<tr><td>${esc(l.at.slice(11, 19))}</td><td>${esc(l.event)}</td><td>¥${l.amount}</td><td>托管中 ¥${l.held}</td></tr>`
-  ).join('') : '';
-
-  const dealCard = deal
-    ? `
+  // ── 身份切换 ──
+  const identityBar = `
 <div class="card">
-  <h2 style="margin-top:0">当前交易 · ${esc(deal.title)}</h2>
-  <div class="row"><span class="k">状态</span><span class="v"><span class="tag ok">${esc(deal.status)}</span> 可走下一步：${transitions.map((t) => `<span class="tag">${esc(t)}</span>`).join(' ') || '终态'}</span></div>
-  <div class="row"><span class="k">客户 → 承接方</span><span class="v">${esc(deal.client_agent)} → ${esc(deal.provider_agent)}</span></div>
-  <div class="row"><span class="k">金额</span><span class="v">¥${deal.amount}（验收规则已随单冻结：<code>${esc(JSON.stringify(deal.acceptance).slice(0, 60))}…</code>）</span></div>
-  ${deal.delivery ? `<div class="row"><span class="k">交付物哈希</span><span class="v"><code>${esc(deal.delivery.artifact_hash.slice(0, 32))}…</code></span></div>` : ''}
-  ${deal.settlement ? `<div class="row"><span class="k">结算</span><span class="v">${esc(deal.settlement.outcome)} · ¥${deal.settlement.amount} → ${esc(deal.settlement.payee)}</span></div>` : ''}
-  <div class="row"><span class="k">接单方信誉（实时推导）</span><span class="v">${repTag(deal.provider_agent)}</span></div>
-</div>
-<div class="card">${stateActions}</div>
-${timelineRows ? `<div class="card"><h2 style="margin-top:0">交易时间线（写进审计哈希链）</h2><table><thead><tr><th>时间</th><th>事件</th><th>详情</th></tr></thead><tbody>${timelineRows}</tbody></table></div>` : ''}
-${ledgerRows ? `<div class="card"><h2 style="margin-top:0">托管台账</h2><table><thead><tr><th>时间</th><th>事件</th><th>金额</th><th>托管余额</th></tr></thead><tbody>${ledgerRows}</tbody></table></div>` : ''}
-`
-    : '';
+  <h2 style="margin-top:0">你现在以谁的身份操作</h2>
+  <div class="people">${MARKET_AGENTS.map((a) => `<button aria-current="${a.id === me ? 'true' : 'false'}" onclick="location.href='/market/identity?t=' + encodeURIComponent('${a.id}')">${esc(a.label)}</button>`).join('')}</div>
+  <p class="muted">市场是双边的：买家发需求、卖家报价；操作权限跟着身份走——用错身份会被状态机当场拒绝（这就是演示的一部分）。</p>
+</div>`;
 
+  // ── 卖方目录 + 发挂牌 ──
+  const listings = market.searchListings().map((l) =>
+    `<tr><td>${esc(l.title)}</td><td>${esc(agentName(l.agent_id))} ${repTag(l.agent_id)}</td><td>¥${l.price_min} – ¥${l.price_max}</td></tr>`
+  ).join('');
+  const listingForm = isBuyer
+    ? ''
+    : `
+  <form method="post" action="/market/listing">
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <input name="title" placeholder="服务名称，如：名片设计" style="flex:2;min-width:200px" required>
+      <input name="price_min" type="number" placeholder="最低价" min="0" step="100" style="flex:1;min-width:90px" required>
+      <input name="price_max" type="number" placeholder="最高价" min="0" step="100" style="flex:1;min-width:90px" required>
+    </div>
+    <div class="actions"><button type="submit">以 ${esc(meName)} 挂牌上架</button></div>
+  </form>`;
+
+  // ── 需求板 ──
+  const jobs = [...market.jobs.values()].reverse().map((job) => {
+    const offers = market.offersOf(job.job_id);
+    const offerRows = offers.map((o) => `
+      <tr>
+        <td>${esc(agentName(o.worker_agent))} ${repTag(o.worker_agent)}</td>
+        <td>¥${o.price}</td><td>${esc(o.message || '-')}</td>
+        <td><span class="tag ${o.status === 'ACCEPTED' ? 'ok' : o.status === 'PENDING' ? 'warn' : ''}">${esc(o.status)}</span></td>
+        <td>${isBuyer && job.status === 'OPEN' && o.status === 'PENDING' ? `<form method="post" action="/market/accept" style="display:inline"><input type="hidden" name="offer_id" value="${esc(o.offer_id)}"><button class="primary" type="submit">接受</button></form>` : ''}</td>
+      </tr>`).join('');
+    const offerForm = !isBuyer && job.status === 'OPEN'
+      ? `<form method="post" action="/market/offer"><input type="hidden" name="job_id" value="${esc(job.job_id)}">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input name="price" type="number" placeholder="报价（≤ 预算 ¥${job.budget}）" min="1" step="100" style="flex:1;min-width:140px" required>
+            <input name="message" placeholder="给客户一句话" style="flex:2;min-width:200px">
+          </div>
+          <div class="actions"><button type="submit">以 ${esc(meName)} 报价</button></div>
+        </form>`
+      : '';
+    return `
+<div class="card">
+  <h2 style="margin-top:0">${esc(job.title)} <span class="tag ${job.status === 'OPEN' ? 'warn' : 'ok'}">${esc(job.status)}</span> <span class="tag">预算 ¥${job.budget}</span></h2>
+  <p class="muted">发单：${esc(agentName(job.client_agent))} · 验收要求（成单即冻结）：<code>${esc(job.requirement || '（未填，按交付物完整性验收）')}</code></p>
+  ${offerRows ? `<table><thead><tr><th>报价方</th><th>报价</th><th>说明</th><th>状态</th><th></th></tr></thead><tbody>${offerRows}</tbody></table>` : '<p class="muted">还没有报价。</p>'}
+  ${offerForm}
+  ${job.assigned_task_id ? `<div class="actions"><a href="/market#deal-${esc(job.assigned_task_id)}"><button type="button">看这笔交易 →</button></a></div>` : ''}
+</div>`;
+  }).join('');
+
+  const jobForm = isBuyer
+    ? `
+  <form method="post" action="/market/job">
+    <label>需求标题</label><input name="title" placeholder="如：为新品设计 logo 与基础 VI" required>
+    <label>验收要求（成单时冻结，之后存证凭证只认这个）</label><input name="requirement" placeholder="如：交付源文件 + 色卡；两轮修改">
+    <label>预算（元，报价不许超过它）</label><input name="budget" type="number" min="100" step="100" value="6000" required>
+    <div class="actions"><button class="primary" type="submit">以 ${esc(meName)} 发需求</button></div>
+  </form>`
+    : '<p class="muted">只有买家能发需求。切换到采购部分身试试。</p>';
+
+  // ── 交易列表（真实状态机，按身份渲染可执行操作） ──
+  const deals = [...escrow.map.values()].reverse().map((t) => {
+    const isClient = me === t.client_agent;
+    const isProvider = me === t.provider_agent;
+    let actions = '';
+    const btn = (step, label, primary = false) =>
+      `<form method="post" action="/market/act" style="display:inline"><input type="hidden" name="task_id" value="${esc(t.task_id)}"><input type="hidden" name="step" value="${step}"><button ${primary ? 'class="primary" ' : ''}type="submit">${esc(label)}</button></form>`;
+    if (isClient) {
+      if (t.status === 'ACCEPTED') actions = btn('fund', '付款进托管', true) + '<p class="muted">钱不直接给对方，先进托管账本；对方看到托管了才开工。</p>';
+      else if (t.status === 'DELIVERED') actions = btn('accept_delivery', '验收通过', true) + btn('dispute', '有争议，发起争议') + '<p class="muted">「做对了」由你判定——这是放款的前提闸门。不满意可发起争议，进仲裁。</p>';
+      else if (t.status === 'ACCEPTED_DELIVERY') actions = btn('release', '放款', true) + `<p class="muted">托管资金释放给${esc(agentName(t.provider_agent))}，全链可审计。</p>`;
+      else if (t.status === 'RELEASED') {
+        const rated = (market.ratings.get(t.task_id) ?? []).some((r) => r.rater === me);
+        actions = rated
+          ? '<p class="muted">已评分。</p>'
+          : `<form method="post" action="/market/act" style="display:inline"><input type="hidden" name="task_id" value="${esc(t.task_id)}"><input type="hidden" name="step" value="rate"><select name="rating" style="width:auto"><option value="5">5 星</option><option value="4">4 星</option><option value="3">3 星</option><option value="2">2 星</option><option value="1">1 星</option></select><button type="submit">评分（进对方信誉）</button></form>`;
+        actions += ` <a href="/attest"><button type="button">签发存证凭证 →</button></a>`;
+      }
+    }
+    if (isProvider) {
+      if (t.status === 'FUNDED') actions = `
+        <form method="post" action="/market/act"><input type="hidden" name="task_id" value="${esc(t.task_id)}"><input type="hidden" name="step" value="deliver">
+          <label>交付内容（存文本，提交即算哈希——之后验收/争议/存证全以这个哈希为准）</label>
+          <textarea name="artifact" rows="3" style="width:100%" placeholder="如：logo_primary.svg + colors.json，已两轮修改" required></textarea>
+          <div class="actions"><button class="primary" type="submit">以 ${esc(meName)} 交付</button></div>
+        </form>`;
+      else if (t.status === 'DELIVERED') actions = '<p class="muted">等客户验收。你可以在争议发起后申请仲裁。</p>';
+    }
+    if ((isClient || isProvider) && ['FUNDED', 'DELIVERED'].includes(t.status) && !isClient) {
+      actions += btn('dispute', '发起争议');
+    }
+    if ((isClient || isProvider) && ['FUNDED', 'DELIVERED', 'ACCEPTED_DELIVERY', 'RELEASED'].includes(t.status) && t.status !== 'RELEASED') {
+      // 双方都能在托管期内发起争议（RELEASED 后的争议留给仲裁引擎，这里不开放）
+    }
+    if (t.status === 'DISPUTED') {
+      actions = `
+      <form method="post" action="/market/act"><input type="hidden" name="task_id" value="${esc(t.task_id)}"><input type="hidden" name="step" value="arbitrate">
+        <label>中见裁决（${esc(ARBITER)}：不碰钱，只裁决路由）</label>
+        <select name="decision" style="width:auto">
+          <option value="EXECUTOR_FAVORED">裁承接方胜 → 放款</option>
+          <option value="INITIATOR_FAVORED">裁客户胜 → 退款</option>
+          <option value="SPLIT">各打五十大板 → 部分放款</option>
+        </select>
+        <input name="amount" type="number" placeholder="SPLIT 时填放款金额" min="1" style="width:180px">
+        <div class="actions"><button class="primary" type="submit">出裁决</button></div>
+      </form>`;
+    }
+    if (['RELEASED', 'REFUNDED'].includes(t.status)) {
+      const att = issuedAttestations.get(t.task_id);
+      actions += att ? ` <span class="tag ok">已有存证凭证</span>` : '';
+    }
+
+    const timeline = `<details><summary class="muted">时间线与托管台账（写进审计哈希链）</summary>
+      <table><thead><tr><th>时间</th><th>事件</th><th>详情</th></tr></thead><tbody>${t.timeline.map((e) => `<tr><td>${esc(e.at.slice(11, 19))}</td><td>${esc(e.event)}</td><td><code>${esc(JSON.stringify(e.detail).slice(0, 100))}</code></td></tr>`).join('')}</tbody></table>
+      ${escrow.ledgerOf(t.task_id).length ? `<table><thead><tr><th>台账</th><th>金额</th><th>托管余额</th></tr></thead><tbody>${escrow.ledgerOf(t.task_id).map((l) => `<tr><td>${esc(l.event)}</td><td>¥${l.amount}</td><td>¥${l.held}</td></tr>`).join('')}</tbody></table>` : ''}
+    </details>`;
+    const statusTag = { RELEASED: 'ok', REFUNDED: 'ok', DISPUTED: 'bad', CANCELLED: '', EXPIRED: '' }[t.status] ?? 'warn';
+    return `
+<div class="card" id="deal-${esc(t.task_id)}">
+  <h2 style="margin-top:0">${esc(t.title)} <span class="tag ${statusTag}">${esc(t.status)}</span></h2>
+  <div class="row"><span class="k">客户 → 承接方</span><span class="v">${esc(agentName(t.client_agent))} → ${esc(agentName(t.provider_agent))}</span></div>
+  <div class="row"><span class="k">金额</span><span class="v">¥${t.amount}</span></div>
+  ${t.delivery ? `<div class="row"><span class="k">交付物哈希</span><span class="v"><code>${esc(t.delivery.artifact_hash.slice(0, 32))}…</code></span></div>` : ''}
+  ${t.settlement ? `<div class="row"><span class="k">结算</span><span class="v">${esc(t.settlement.outcome)} · ¥${t.settlement.amount} → ${esc(agentName(t.settlement.payee) ?? t.settlement.payee)}</span></div>` : ''}
+  ${t.dispute ? `<div class="row"><span class="k">争议</span><span class="v">${esc(t.dispute.reason)}（${esc(agentName(t.dispute.opened_by))}）</span></div>` : ''}
+  ${t.arbitration ? `<div class="row"><span class="k">裁决</span><span class="v">${esc(t.arbitration.decision)} ${t.arbitration.amount ? '· ¥' + t.arbitration.amount : ''}</span></div>` : ''}
+  <div class="actions">${actions || `<p class="muted">当前状态 ${esc(t.status)} 可走：${(ESCROW_TRANSITIONS[t.status] ?? []).map((x) => esc(x)).join(' / ') || '终态'}。${!isClient && !isProvider ? '你不是这单的任何一方，只能旁观——权限纪律如此。' : ''}</p>`}</div>
+  ${timeline}
+</div>`;
+  }).join('');
+
+  const summary = escrow.summary();
   return `
 <h1>任务市场 · 担保交易</h1>
-<p class="sub">两边分身互相不认识：市场只做「发现与撮合」，钱走托管，信誉从台账推导。</p>
+<p class="sub">真市场，不是剧本：发需求、报价、成单、托管、交付、验收、争议、仲裁——权限跟着身份走，账全进审计链。市场不管钱，钱走托管。</p>
 ${marketFlash || ''}
+${identityBar}
 <div class="card">
   <h2 style="margin-top:0">卖方目录（按信誉排序）</h2>
   <table><thead><tr><th>服务</th><th>承接方</th><th>价格区间</th></tr></thead><tbody>${listings}</tbody></table>
+  ${listingForm}
 </div>
 <div class="card">
-  <h2 style="margin-top:0">需求板 · ${esc(job.title)}（预算 ¥${job.budget}）</h2>
-  <p class="muted">验收要求（成单时冻结）：<code>${esc(job.requirement)}</code></p>
-  <table><thead><tr><th>报价方</th><th>报价</th><th>说明</th><th>状态</th></tr></thead><tbody>${offers}</tbody></table>
+  <h2 style="margin-top:0">发需求（买家）</h2>
+  ${jobForm}
 </div>
-${dealCard}
-<div class="card">
-  <form method="post" action="/market/action"><input type="hidden" name="step" value="reset"><div class="actions"><button type="submit">重置本场景</button></div></form>
-</div>
+<h2>需求板</h2>
+${jobs || '<p class="muted">还没有需求。切到买家发第一个。</p>'}
+<h2>交易（担保状态机）</h2>
+<p class="muted">累计 ${summary.tasks} 笔 · 托管中 ¥${summary.escrow_held} · 已放款 ¥${summary.released} · 已退款 ¥${summary.refunded}</p>
+${deals || '<p class="muted">还没有交易。买家接受一份报价后，这里会出现担保交易。</p>'}
 `;
 }
 
 function attestPage() {
-  const deal = marketDealId ? escrow.get(marketDealId) : null;
-  const attestable = deal && ['RELEASED', 'REFUNDED'].includes(deal.status);
-  const compact = lastAttestation?.compact ?? '';
-  const form = attestable
-    ? `<div class="card">
-        <h2 style="margin-top:0">第一步：签发</h2>
-        <p class="muted">交易已到终态 <span class="tag ok">${esc(deal.status)}</span>。签发会把「结论 + 交付物哈希 + 验收规则摘要」打包成核心载荷，由交易双方各自的私钥对载荷哈希签名——私钥不出终端。</p>
-        <form method="post" action="/attest/issue"><div class="actions"><button class="primary" type="submit">双方签发存证凭证</button></div></form>
-      </div>`
-    : `<div class="card"><h2 style="margin-top:0">第一步：签发</h2><p class="muted">还没有可签发的终态交易。先去 <a href="/market">任务市场</a> 把一笔交易走到放款（RELEASED）或退款（REFUNDED）。</p></div>`;
+  const finalized = [...escrow.map.values()].filter((t) => ['RELEASED', 'REFUNDED'].includes(t.status)).reverse();
+  const list = finalized.map((t) => {
+    const att = issuedAttestations.get(t.task_id);
+    return `
+<div class="card">
+  <h2 style="margin-top:0">${esc(t.title)} <span class="tag ${t.status === 'RELEASED' ? 'ok' : 'warn'}">${esc(t.status)}</span> · ¥${t.amount}</h2>
+  <div class="row"><span class="k">双方</span><span class="v">${esc(agentName(t.client_agent))} × ${esc(agentName(t.provider_agent))}</span></div>
+  ${att ? `
+  <div class="row"><span class="k">凭证</span><span class="v"><code>${esc(att.payload.id)}</code></span></div>
+  <div class="row"><span class="k">核心载荷哈希</span><span class="v"><code>${esc(att.payload.core_hash.slice(0, 32))}…</code></span></div>
+  <div class="row"><span class="k">双签</span><span class="v">${att.payload.signatures.map((s) => `<code>${esc(agentName(s.by) ?? s.by)}</code>`).join(' + ')}</span></div>
+  <details><summary class="muted">凭证全文（可复制带走——离线后任何第三方都能验）</summary><textarea readonly rows="5" style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:12px">${esc(att.compact)}</textarea></details>` : `
+  <form method="post" action="/attest/issue"><input type="hidden" name="task_id" value="${esc(t.task_id)}"><div class="actions"><button class="primary" type="submit">双方签发存证凭证</button></div>
+  <p class="muted">把「结论 + 交付物哈希 + 验收规则摘要」打包成核心载荷，交易双方各自用终端私钥签名——私钥不出终端。</p></form>`}
+</div>`;
+  }).join('');
 
-  const payloadCard = lastAttestation
+  const latest = issuedAttestations.size ? [...issuedAttestations.values()].at(-1) : null;
+  const verifyCard = latest
     ? `
 <div class="card">
-  <h2 style="margin-top:0">第二步：看看凭证里有什么</h2>
-  <div class="row"><span class="k">凭证 ID</span><span class="v"><code>${esc(lastAttestation.payload.id)}</code></span></div>
-  <div class="row"><span class="k">结论</span><span class="v">${esc(lastAttestation.payload.core.outcome)} · ¥${lastAttestation.payload.core.settlement.amount}</span></div>
-  <div class="row"><span class="k">核心载荷哈希</span><span class="v"><code>${esc(lastAttestation.payload.core_hash.slice(0, 32))}…</code></span></div>
-  <div class="row"><span class="k">双签</span><span class="v">${lastAttestation.payload.signatures.map((s) => `<code>${esc(s.by)}</code>`).join(' + ')}</span></div>
-  <div class="row"><span class="k">交付物绑定</span><span class="v"><code>${esc((lastAttestation.payload.core.deliverable?.artifact_hash ?? '').slice(0, 32))}…</code>（验收结论与交付物不可分离）</span></div>
-  <label>凭证全文（可复制带走——离线后任何第三方都能验）</label>
-  <textarea readonly rows="5" style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:12px">${esc(compact)}</textarea>
-</div>
-<div class="card">
-  <h2 style="margin-top:0">第三步：验证</h2>
+  <h2 style="margin-top:0">验证（最近一份：${esc(latest.payload.id)}）</h2>
   <div class="actions">
     <form method="post" action="/attest/verify" style="display:inline"><button type="submit">第三方完整验证</button></form>
     <form method="post" action="/attest/tamper" style="display:inline"><button class="danger" type="submit">篡改金额再验（应失败）</button></form>
@@ -564,10 +651,10 @@ function attestPage() {
 
   return `
 <h1>可验证存证凭证</h1>
-<p class="sub">验收/结算结论做成双签凭证：换平台、离线、没有平台在线，第三方拿公钥就能验。</p>
+<p class="sub">验收/结算结论做成双签凭证：换平台、离线、没有平台在线，第三方拿公钥就能验。每笔终态交易都可出一份。</p>
 ${marketFlash || ''}
-${form}
-${payloadCard}
+${list || `<div class="card"><p class="muted">还没有终态交易。去<a href="/market">任务市场</a>把一笔交易走到放款或退款。</p></div>`}
+${verifyCard}
 <p><a href="/market">回到任务市场</a></p>
 `;
 }
@@ -644,48 +731,123 @@ const server = http.createServer(async (req, res) => {
     return res.end(layout('任务市场 · 担保交易', marketPage(), null));
   }
 
-  if (path === '/market/action' && req.method === 'POST') {
+  if (path === '/market/identity' && req.method === 'GET') {
+    const id = url.searchParams.get('t');
+    if (MARKET_AGENTS.some((a) => a.id === id)) marketIdentity = id;
+    res.writeHead(302, { Location: '/market' });
+    return res.end();
+  }
+
+  if (path === '/market/listing' && req.method === 'POST') {
     const form = await readBody(req);
+    try {
+      market.publishListing({
+        agentId: marketIdentity,
+        skill: 'general',
+        title: form.get('title') || '未命名服务',
+        description: form.get('message') || '',
+        priceMin: Number(form.get('price_min')) || 0,
+        priceMax: Number(form.get('price_max')) || 0,
+        tags: []
+      });
+      marketFlash = `<div class="notice ok"><strong>已上架。</strong>目录按信誉排序——履约记录直接决定曝光。</div>`;
+    } catch (err) {
+      marketFlash = `<div class="notice bad"><strong>上架失败。</strong>${esc(err.message ?? String(err))}</div>`;
+    }
+    res.writeHead(302, { Location: '/market' });
+    return res.end();
+  }
+
+  if (path === '/market/job' && req.method === 'POST') {
+    const form = await readBody(req);
+    try {
+      const job = market.postJob({
+        clientAgentId: marketIdentity,
+        title: form.get('title') || '未命名需求',
+        requirement: form.get('requirement') || '',
+        budget: Number(form.get('budget')) || 0
+      });
+      marketFlash = `<div class="notice ok"><strong>需求已发。</strong>验收要求已随单冻结——成单后存证凭证只认这个摘要。</div>`;
+    } catch (err) {
+      marketFlash = `<div class="notice bad"><strong>发单失败。</strong>${esc(err.message ?? String(err))}</div>`;
+    }
+    res.writeHead(302, { Location: '/market' });
+    return res.end();
+  }
+
+  if (path === '/market/offer' && req.method === 'POST') {
+    const form = await readBody(req);
+    try {
+      market.submitOffer({
+        jobId: form.get('job_id'),
+        workerAgentId: marketIdentity,
+        price: Number(form.get('price')),
+        message: form.get('message') || ''
+      });
+      marketFlash = `<div class="notice ok"><strong>报价已提交。</strong>预算是硬约束——超预算的报价会被市场直接拒收（试试就知道）。</div>`;
+    } catch (err) {
+      marketFlash = `<div class="notice bad"><strong>报价被拒（<code>${esc(err.code ?? '')}</code>）。</strong>${esc(err.message ?? String(err))}</div>`;
+    }
+    res.writeHead(302, { Location: '/market' });
+    return res.end();
+  }
+
+  if (path === '/market/accept' && req.method === 'POST') {
+    const form = await readBody(req);
+    try {
+      const { task } = market.acceptOffer(form.get('offer_id'), { by: marketIdentity });
+      marketFlash = `<div class="notice ok"><strong>成单了（<code>${esc(task.task_id)}</code>）。</strong>报价落进担保状态机（OFFERED → ACCEPTED），未中标的报价自动出局。下一步：以买家身份付款进托管。</div>`;
+    } catch (err) {
+      marketFlash = `<div class="notice bad"><strong>成单失败。</strong>${esc(err.message ?? String(err))}</div>`;
+    }
+    res.writeHead(302, { Location: '/market' });
+    return res.end();
+  }
+
+  if (path === '/market/act' && req.method === 'POST') {
+    const form = await readBody(req);
+    const taskId = form.get('task_id');
     const step = form.get('step');
-    marketFlash = '';
     const fail = (err) => {
-      marketFlash = `<div class="notice bad"><strong>做不了。</strong>${esc(err.message ?? String(err))}</div>`;
+      marketFlash = `<div class="notice bad"><strong>做不了（<code>${esc(err.code ?? 'E_ERROR')}</code>）。</strong>${esc(err.message ?? String(err))}<br>权限跟着身份走：用错身份操作别人的交易，状态机会当场拒绝——这正是要演示的纪律。</div>`;
     };
     try {
-      if (step === 'reset') {
-        marketDealId = null;
-        lastAttestation = null;
-        marketFlash = '<div class="notice info">本场景已重置（审计链记录保留——链只追加，这本身就是演示的一部分）。</div>';
-      } else if (step === 'accept') {
-        const pending = market.offersOf(seedJob.job_id).find((o) => o.worker_agent === 'agt_m_studio' && o.status === 'PENDING');
-        if (!pending) throw new Error('工作室的报价不在待定状态（可能已成单）。重置场景可重新演练。');
-        const { task } = market.acceptOffer(pending.offer_id, { by: 'agt_m_buyer' });
-        marketDealId = task.task_id;
-        marketFlash = `<div class="notice ok"><strong>成单了。</strong>报价落进 Escrow 状态机（OFFERED → ACCEPTED），另一家的报价自动出局。市场不碰钱——接下来资金进托管。</div>`;
-      } else if (step === 'fund') {
-        escrow.fund(marketDealId, { by: 'agt_m_buyer', fundingRef: 'demo-fund-001' });
-        marketFlash = '<div class="notice ok"><strong>资金进托管。</strong>台账已记账：ESCROW_FUNDED。承接方现在可以放心开工。</div>';
+      if (step === 'fund') {
+        escrow.fund(taskId, { by: marketIdentity, fundingRef: 'demo-' + Date.now() });
+        marketFlash = '<div class="notice ok"><strong>资金进托管。</strong>台账已记账。承接方现在可以放心开工（切到对方身份交付试试）。</div>';
       } else if (step === 'deliver') {
-        escrow.deliver(marketDealId, { by: 'agt_m_studio', artifact: MARKET_DELIVERABLE, note: '交付源文件与 VI 规范' });
-        const task = escrow.get(marketDealId);
-        marketFlash = `<div class="notice ok"><strong>已交付。</strong>交付物哈希 <code>${task.delivery.artifact_hash.slice(0, 24)}…</code> 已落库——之后验收、争议、存证全部以这个哈希为准。</div>`;
+        const artifact = { content: form.get('artifact') || '', by: marketIdentity, at: nowIso() };
+        escrow.deliver(taskId, { by: marketIdentity, artifact, note: '网页提交' });
+        const t = escrow.get(taskId);
+        marketFlash = `<div class="notice ok"><strong>已交付。</strong>交付物哈希 <code>${t.delivery.artifact_hash.slice(0, 24)}…</code> 已落库——验收、争议、存证全以这个哈希为准，改一个字都算新交付物。</div>`;
       } else if (step === 'accept_delivery') {
-        escrow.acceptDelivery(marketDealId, { by: 'agt_m_buyer', note: '源文件齐全，两轮修改完成' });
-        marketFlash = '<div class="notice ok"><strong>验收通过。</strong>这是放款的前提闸门——「做对了」由客户判定。</div>';
+        escrow.acceptDelivery(taskId, { by: marketIdentity, note: '网页验收' });
+        marketFlash = '<div class="notice ok"><strong>验收通过。</strong>「做对了」由客户判定——这是放款的前提闸门。下一步放款。</div>';
       } else if (step === 'release') {
-        escrow.release(marketDealId, { by: 'agt_m_buyer', method: 'escrow_demo', receiptRef: 'rcpt-demo-001' });
-        marketFlash = '<div class="notice ok"><strong>放款完成。</strong>托管资金释放给承接方，交易到终态 RELEASED——现在可以评分、签发存证凭证。</div>';
+        escrow.release(taskId, { by: marketIdentity, method: 'escrow_demo', receiptRef: 'rcpt-' + Date.now() });
+        marketFlash = '<div class="notice ok"><strong>放款完成。</strong>交易到终态——可以去存证页签发双签凭证，也可以评分。</div>';
       } else if (step === 'rate') {
-        market.rateDeal(marketDealId, { by: 'agt_m_buyer', rating: 5, comment: '交付准时，源文件规范' });
-        const r = market.reputation('agt_m_studio');
-        marketFlash = `<div class="notice ok"><strong>已评分。</strong>工作室分身信誉分 ${r.score}（完成 ${r.completed} · 平均 ${r.avg_rating} 星）。信誉不靠自报，从 escrow 台账 + 评分推导。</div>`;
+        market.rateDeal(taskId, { by: marketIdentity, rating: Number(form.get('rating')) || 5, comment: '网页评分' });
+        const t = escrow.get(taskId);
+        const r = market.reputation(t.provider_agent);
+        marketFlash = `<div class="notice ok"><strong>已评分。</strong>${esc(agentName(t.provider_agent))} 信誉分 ${r.score}（完成 ${r.completed} · 平均 ${r.avg_rating ?? '-'} 星）。信誉不靠自报，从台账推导，直接决定目录排序。</div>`;
+      } else if (step === 'dispute') {
+        escrow.dispute(taskId, { by: marketIdentity, reason: form.get('reason') || '对交付/验收有分歧（网页发起）', evidence: [] });
+        marketFlash = '<div class="notice warn"><strong>争议已开启。</strong>托管资金冻结，等中见裁决——裁决只决定放款/退款/分账，中见不碰钱。</div>';
+      } else if (step === 'arbitrate') {
+        const decision = form.get('decision') || 'EXECUTOR_FAVORED';
+        const amount = decision === 'SPLIT' ? Number(form.get('amount')) : null;
+        escrow.arbitrate(taskId, { arbiterId: ARBITER, decision, rationale: '网页演示裁决', amount });
+        if (decision === 'INITIATOR_FAVORED') escrow.refund(taskId, { by: ARBITER, method: 'escrow_demo' });
+        else escrow.release(taskId, { by: ARBITER, amount: decision === 'SPLIT' ? amount : null, method: 'escrow_demo' });
+        marketFlash = `<div class="notice ok"><strong>裁决已出（${esc(decision)}），资金已按裁决路由。</strong>仲裁有出口：RELEASED 或 REFUNDED，不留死胡同。退款的单子同样可以签发存证凭证。</div>`;
       } else {
-        throw new Error('未知步骤: ' + step);
+        throw new TrustError('E_MARKET_STEP', '未知步骤: ' + step);
       }
     } catch (err) {
       fail(err);
     }
-    res.writeHead(302, { Location: '/market' });
+    res.writeHead(302, { Location: '/market#deal-' + encodeURIComponent(taskId) });
     return res.end();
   }
 
@@ -697,21 +859,24 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (path === '/attest/issue' && req.method === 'POST') {
+    const form = await readBody(req);
+    const taskId = form.get('task_id');
     try {
-      lastAttestation = attestations.issue(marketDealId);
+      issuedAttestations.set(taskId, attestations.issue(taskId));
       marketFlash = '';
     } catch (err) {
-      marketFlash = `<div class="notice bad"><strong>签发失败。</strong>${esc(err.message ?? String(err))}（先去任务市场把交易走到终态）</div>`;
+      marketFlash = `<div class="notice bad"><strong>签发失败。</strong>${esc(err.message ?? String(err))}（只有终态交易可签发）</div>`;
     }
     res.writeHead(302, { Location: '/attest' });
     return res.end();
   }
 
   if (path === '/attest/verify' && req.method === 'POST') {
-    if (!lastAttestation) {
+    const latest = [...issuedAttestations.values()].at(-1);
+    if (!latest) {
       marketFlash = '<div class="notice warn">还没有凭证，先签发。</div>';
     } else {
-      const r = attestations.verify(lastAttestation.compact);
+      const r = attestations.verify(latest.compact);
       marketFlash = `<div class="notice ${r.ok ? 'ok' : 'bad'}"><strong>第三方完整验证：${r.ok ? '通过 ✓' : '失败'}</strong>${r.ok ? '载荷完整、双签有效、结论合法——平台不在线也能验。' : esc(r.reason)}</div>`;
     }
     res.writeHead(302, { Location: '/attest' });
@@ -719,10 +884,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (path === '/attest/tamper' && req.method === 'POST') {
-    if (!lastAttestation) {
+    const latest = [...issuedAttestations.values()].at(-1);
+    if (!latest) {
       marketFlash = '<div class="notice warn">还没有凭证，先签发。</div>';
     } else {
-      const payload = JSON.parse(JSON.stringify(lastAttestation.payload));
+      const payload = JSON.parse(JSON.stringify(latest.payload));
       payload.core.settlement.amount = 1; // 篡改金额
       const { b64u } = await import('../src/util.js');
       const header = { alg: 'Ed25519', typ: 'ATTESTATION', vc: '1.0', sigs: 2 };
@@ -735,10 +901,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (path === '/attest/drop-signature' && req.method === 'POST') {
-    if (!lastAttestation) {
+    const latest = [...issuedAttestations.values()].at(-1);
+    if (!latest) {
       marketFlash = '<div class="notice warn">还没有凭证，先签发。</div>';
     } else {
-      const payload = JSON.parse(JSON.stringify(lastAttestation.payload));
+      const payload = JSON.parse(JSON.stringify(latest.payload));
       payload.signatures = [payload.signatures[0]]; // 抽掉一份签名
       const { b64u } = await import('../src/util.js');
       const header = { alg: 'Ed25519', typ: 'ATTESTATION', vc: '1.0', sigs: 2 };
@@ -864,7 +1031,7 @@ const server = http.createServer(async (req, res) => {
         ...escrow.summary(),
         open_listings: market.searchListings().length,
         reputation: ['agt_m_buyer', 'agt_m_studio', 'agt_m_solo'].map((a) => market.reputation(a)),
-        attestation_issued: lastAttestation ? lastAttestation.payload.id : null
+        attestations_issued: [...issuedAttestations.values()].map((a) => a.payload.id)
       }
     }, null, 2));
   }
