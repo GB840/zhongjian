@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { TrustError } from '../src/errors.js';
+import { assertToken, bearerOk } from './auth.js';
 
 /**
  * Gate HTTP 服务（中见 ZhongJian · 统一判定点对外接线口）。
@@ -36,15 +37,24 @@ function readJson(req) {
   });
 }
 
-export function createGateServer({ gate }) {
+export function createGateServer({ gate, token }) {
   if (!gate || typeof gate.evaluate !== 'function') {
     throw new TrustError('E_GATE_INVALID', 'createGateServer 需要 TrustGate 实例');
   }
+  assertToken(token, 'E_GATE_TOKEN_MISSING');
   return http.createServer(async (req, res) => {
     try {
       const path = new URL(req.url, 'http://localhost').pathname;
 
-      if (path === '/health' && req.method === 'GET') {
+      // 除 GET /health 外全部要求 Bearer 令牌（判定接口不能裸奔，否则谁都能当判定预言机）
+      const isHealth = path === '/health' && req.method === 'GET';
+      if (!isHealth && !bearerOk(req.headers.authorization, token)) {
+        return json(res, 401, {
+          error: { code: 'E_AUTH_REQUIRED', message: '缺少或错误的 Bearer 令牌' }
+        });
+      }
+
+      if (isHealth) {
         const agent = gate.agent;
         return json(res, 200, {
           ok: true,
@@ -82,9 +92,16 @@ export function createGateServer({ gate }) {
 }
 
 // 直接 `node server/gate-app.js` 启动时监听；被测试 import 时不自动监听。
-// 独立启动 = 演示模式：自建一个带锚点与分身的最小终端（生产应嵌入真实终端）。
+// 独立启动 = 演示模式：自建一个带锚点与分身的最小终端（生产应嵌入真实终端），
+// 环境变量 GATE_TOKEN 必填（至少 8 位），缺失拒绝启动。
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const PORT = Number(process.env.PORT || 8789);
+  const TOKEN = process.env.GATE_TOKEN;
+  if (!TOKEN || TOKEN.length < 8) {
+    console.error('拒绝启动：缺少环境变量 GATE_TOKEN（至少 8 位）。');
+    console.error('示例：GATE_TOKEN=change-me-please node server/gate-app.js');
+    process.exit(1);
+  }
   const { TrustLayer, TrustGate } = await import('../src/index.js');
   const trust = new TrustLayer();
   trust.anchors.register({ anchorId: 'anc_standalone', type: 'mobile_realname', subjectRef: 'P_STANDALONE', verified: true });
@@ -95,7 +112,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     anchorId: 'anc_standalone'
   });
   const gate = new TrustGate({ trust, agentId: 'agt_standalone' });
-  createGateServer({ gate }).listen(PORT, () => {
-    console.log('trust-gate 已启动: http://localhost:' + PORT + '（演示模式：agt_standalone，无委托时判定为 DENY）');
+  createGateServer({ gate, token: TOKEN }).listen(PORT, () => {
+    console.log('trust-gate 已启动: http://localhost:' + PORT + '（演示模式：agt_standalone，无委托时判定为 DENY；鉴权 Bearer 已启用）');
   });
 }

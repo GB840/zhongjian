@@ -6,13 +6,15 @@ import { createNotaryServer } from '../server/notary-app.js';
 import { NotaryClient } from '../src/notary-client.js';
 import { TrustLayer, TrustError, TerminalAgent } from '../src/index.js';
 
+const NOTARY_TOKEN = 'zj-test-notary-token';
+
 /** 断言 Promise 抛出的 TrustError 带指定错误码 */
 async function assertTrustError(fn, code) {
   await assert.rejects(fn, (err) => err instanceof TrustError && err.code === code, '期望错误码 ' + code);
 }
 
 async function startNotary() {
-  const server = createNotaryServer();
+  const server = createNotaryServer({ token: NOTARY_TOKEN });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
   return { server, baseUrl: 'http://127.0.0.1:' + port };
@@ -23,7 +25,7 @@ async function makeTerminal(baseUrl, { agentId, principal, anchorId }) {
   const trust = new TrustLayer();
   trust.anchors.register({ anchorId, type: 'mobile_realname', subjectRef: principal, verified: true });
   trust.agents.create({ agentId, name: '分身-' + agentId, ownerPrincipalId: principal, anchorId });
-  const notary = new NotaryClient({ baseUrl });
+  const notary = new NotaryClient({ baseUrl, token: NOTARY_TOKEN });
   await notary.init();
   const terminal = new TerminalAgent({ trust, agentId, notary });
   await terminal.registerWithNotary();
@@ -55,7 +57,7 @@ function disclosureFor(executorCard) {
 test('health 握手：拿到公证处公钥，本地验签可用', async () => {
   const { server, baseUrl } = await startNotary();
   try {
-    const client = new NotaryClient({ baseUrl });
+    const client = new NotaryClient({ baseUrl, token: NOTARY_TOKEN });
     const health = await client.init();
     assert.equal(health.service, 'trust-notary');
     assert.equal(health.public_jwk.kty, 'OKP');
@@ -68,7 +70,7 @@ test('health 握手：拿到公证处公钥，本地验签可用', async () => {
 test('登记经 HTTP：同钥幂等，异钥冲突当场返回', async () => {
   const { server, baseUrl } = await startNotary();
   try {
-    const client = new NotaryClient({ baseUrl });
+    const client = new NotaryClient({ baseUrl, token: NOTARY_TOKEN });
     await client.init();
     const jwk = crypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' });
 
@@ -100,7 +102,7 @@ test('规则签发经 HTTP，验签在终端本地完成；篡改失效', async 
     assert.equal(a.notary.verifyRule(tampered).ok, false);
 
     // 另一台终端拉取同一份规则，同样能本地验签
-    const other = new NotaryClient({ baseUrl });
+    const other = new NotaryClient({ baseUrl, token: NOTARY_TOKEN });
     await other.init();
     const pulled = await other.pullRule('agt_a');
     assert.equal(other.verifyRule(pulled).ok, true);
@@ -168,7 +170,7 @@ test('双终端经 HTTP 完成一次"分身办事"完整闭环', async () => {
 test('收据冲突与锚点冲突经 HTTP 当场检出', async () => {
   const { server, baseUrl } = await startNotary();
   try {
-    const client = new NotaryClient({ baseUrl });
+    const client = new NotaryClient({ baseUrl, token: NOTARY_TOKEN });
     await client.init();
     const jwk = crypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' });
     await client.registerAgent({ agentId: 'agt_z', ownerPrincipal: 'P_Z', publicKey: jwk });

@@ -16,6 +16,7 @@
     "demo:attest": "node examples/attestation-demo.js",
     "demo:daemon": "node examples/daemon-demo.js",
     "serve": "node server/app.js",
+    "node": "node server/notary-app.js",
     "serve:notary": "node server/notary-app.js",
     "smoke": "node scripts/smoke.js"
   },

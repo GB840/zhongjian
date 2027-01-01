@@ -1,7 +1,10 @@
 import http from 'node:http';
-import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TrustNotary } from '../src/notary.js';
+import { FileNotaryStore } from '../src/notary-store.js';
 import { TrustError } from '../src/errors.js';
+import { assertToken, bearerOk } from './auth.js';
 
 /**
  * trust-notary HTTP 服务（中见 ZhongJian · 公证处）。
@@ -46,14 +49,23 @@ function readJson(req) {
   });
 }
 
-export function createNotaryServer({ notary = new TrustNotary() } = {}) {
+export function createNotaryServer({ notary = new TrustNotary(), token } = {}) {
+  assertToken(token, 'E_NOTARY_TOKEN_MISSING');
   return http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
       const path = url.pathname;
       const method = req.method;
 
-      if (path === '/health' && method === 'GET') {
+      // 除 GET /health 外全部要求 Bearer 令牌（健康检查只回公开信息：服务名 + 公证处公钥）
+      const isHealth = path === '/health' && method === 'GET';
+      if (!isHealth && !bearerOk(req.headers.authorization, token)) {
+        return json(res, 401, {
+          error: { code: 'E_AUTH_REQUIRED', message: '缺少或错误的 Bearer 令牌' }
+        });
+      }
+
+      if (isHealth) {
         return json(res, 200, {
           ok: true,
           service: 'trust-notary',
@@ -178,10 +190,36 @@ export function createNotaryServer({ notary = new TrustNotary() } = {}) {
 }
 
 // 直接 `node server/notary-app.js` 启动时监听；被测试 import 时不自动监听。
+//
+// 一键起节点（生产形状）：
+//   NOTARY_TOKEN=<至少8位> node server/notary-app.js
+// 可选：PORT（默认 8788）、NOTARY_DATA_DIR（默认 <仓库>/data/notary）
+// 数据默认落盘，重启自动恢复；环境变量缺失直接拒绝启动。
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const PORT = Number(process.env.PORT || 8788);
-  createNotaryServer().listen(PORT, () => {
+  const TOKEN = process.env.NOTARY_TOKEN;
+
+  if (!TOKEN || TOKEN.length < 8) {
+    console.error('拒绝启动：缺少环境变量 NOTARY_TOKEN（至少 8 位）。');
+    console.error('示例：NOTARY_TOKEN=change-me-please node server/notary-app.js');
+    process.exit(1);
+  }
+
+  const dataDir =
+    process.env.NOTARY_DATA_DIR || fileURLToPath(new URL('../data/notary', import.meta.url));
+
+  let notary;
+  try {
+    notary = new TrustNotary({ store: new FileNotaryStore({ dir: dataDir }) });
+  } catch (err) {
+    console.error('启动失败：' + (err?.code ?? 'ERROR') + ' — ' + err.message);
+    process.exit(1);
+  }
+
+  createNotaryServer({ notary, token: TOKEN }).listen(PORT, () => {
     console.log('中见 ZhongJian · trust-notary 公证处已启动: http://localhost:' + PORT);
     console.log('只做登记 / 规则签名 / 收据见证 / 哈希锚定 —— 不碰内容、不碰动作、不持凭证。');
+    console.log('落盘目录: ' + path.resolve(dataDir) + (notary.restored ? '（已从落盘恢复）' : '（新建）'));
+    console.log('审计链: ' + notary.audit.entries.length + ' 条 · 鉴权: Bearer（已启用）');
   });
 }

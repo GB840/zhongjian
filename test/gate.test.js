@@ -6,6 +6,9 @@ import { NotaryClient } from '../src/notary-client.js';
 import { createNotaryServer } from '../server/notary-app.js';
 import { createGateServer } from '../server/gate-app.js';
 
+const NOTARY_TOKEN = 'zj-test-notary-token';
+const GATE_TOKEN = 'zj-test-gate-token';
+
 function assertTrustError(fn, code) {
   assert.throws(fn, (err) => err instanceof TrustError && err.code === code, '期望错误码 ' + code);
 }
@@ -121,11 +124,11 @@ test('DENY 不可审批：超委托额度 / 白名单外 / 撤销授权 / 冒充
 });
 
 test('公证规则天花板：本地委托放行 800，公证规则 500 照样 DENY（HTTP 公证处回归）', async () => {
-  const notarySrv = createNotaryServer({ notary: new TrustNotary() });
+  const notarySrv = createNotaryServer({ notary: new TrustNotary(), token: NOTARY_TOKEN });
   const notaryBase = await listen(notarySrv);
   try {
     const t = mkTerminal({ agentId: 'agt_c', principal: 'P_C', anchorId: 'anc_c' });
-    const notary = new NotaryClient({ baseUrl: notaryBase });
+    const notary = new NotaryClient({ baseUrl: notaryBase, token: NOTARY_TOKEN });
     await notary.init();
     const terminal = new TerminalAgent({ trust: t.trust, agentId: 'agt_c', notary });
     await terminal.registerWithNotary();
@@ -211,7 +214,7 @@ test('判定全部进审计哈希链，链自检通过', async () => {
 test('HTTP 服务化：/health + /evaluate 真走网络，AOS 侧调用形状可用', async () => {
   const t = mkTerminal({ agentId: 'agt_http', principal: 'P_HTTP', anchorId: 'anc_http' });
   const gate = new TrustGate({ trust: t.trust, agentId: 'agt_http' });
-  const srv = createGateServer({ gate });
+  const srv = createGateServer({ gate, token: GATE_TOKEN });
   const base = await listen(srv);
   try {
     const health = await (await fetch(base + '/health')).json();
@@ -221,7 +224,7 @@ test('HTTP 服务化：/health + /evaluate 真走网络，AOS 侧调用形状可
 
     const res = await fetch(base + '/evaluate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + GATE_TOKEN },
       body: JSON.stringify({
         action: 'purchase',
         resource: 'order:net-1',
@@ -239,7 +242,7 @@ test('HTTP 服务化：/health + /evaluate 真走网络，AOS 侧调用形状可
     const denied = await (
       await fetch(base + '/evaluate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + GATE_TOKEN },
         body: JSON.stringify({ action: 'purchase', resource: 'x', amount: 900, delegation_id: t.delegation.delegation_id })
       })
     ).json();
@@ -250,7 +253,7 @@ test('HTTP 服务化：/health + /evaluate 真走网络，AOS 侧调用形状可
     const bad = await (
       await fetch(base + '/evaluate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + GATE_TOKEN },
         body: 'not-json'
       })
     ).json();
@@ -259,13 +262,15 @@ test('HTTP 服务化：/health + /evaluate 真走网络，AOS 侧调用形状可
     const missing = await (
       await fetch(base + '/evaluate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + GATE_TOKEN },
         body: JSON.stringify({ resource: 'x' })
       })
     ).json();
     assert.equal(missing.error.code, 'E_GATE_INVALID');
 
-    const notFound = await (await fetch(base + '/nope')).json();
+    const notFound = await (
+      await fetch(base + '/nope', { headers: { Authorization: 'Bearer ' + GATE_TOKEN } })
+    ).json();
     assert.equal(notFound.error.code, 'E_ROUTE_NOT_FOUND');
   } finally {
     await new Promise((resolve) => srv.close(resolve));

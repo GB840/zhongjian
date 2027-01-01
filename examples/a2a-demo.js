@@ -25,12 +25,14 @@ function listen(server) {
 
 const step = (icon, title) => console.log(`\n${icon} ${title}\n${'─'.repeat(52)}`);
 
+const NOTARY_TOKEN = 'demo-notary-token';
+
 // ── 场地：一个公证处 + 两台互不相识的终端 ──
-const notarySrv = createNotaryServer({ notary: new TrustNotary() });
+const notarySrv = createNotaryServer({ notary: new TrustNotary(), token: NOTARY_TOKEN });
 const notaryBase = await listen(notarySrv);
 
 async function mkTerminal({ agentId, principal, anchorId, handler }) {
-  const notary = new NotaryClient({ baseUrl: notaryBase });
+  const notary = new NotaryClient({ baseUrl: notaryBase, token: NOTARY_TOKEN });
   await notary.init();
   const trust = new TrustLayer();
   trust.anchors.register({ anchorId, type: 'mobile_realname', subjectRef: principal, verified: true });

@@ -14,11 +14,13 @@ import { canonicalJson } from './util.js';
  *  - 规则验签在终端本地完成（公钥来自 /health 下发），不信任服务器"对自己签名的自述"。
  */
 export class NotaryClient {
-  constructor({ baseUrl }) {
+  constructor({ baseUrl, token = null }) {
     this.baseUrl = String(baseUrl ?? '').replace(/\/+$/, '');
     if (!this.baseUrl) {
       throw new TrustError('E_NOTARY_INVALID', 'NotaryClient 需要 baseUrl');
     }
+    /** 节点令牌（Bearer）。服务端启用鉴权后必填（取自 NOTARY_TOKEN）。 */
+    this.token = token;
     this.publicJwk = null;
     /** agent_id -> 登记记录（本地缓存，registerAgent / pullAgent 时刷新） */
     this.agentRegistry = new Map();
@@ -184,10 +186,13 @@ export class NotaryClient {
 
   async _request(method, path, body) {
     let res;
+    const headers = {};
+    if (body) headers['Content-Type'] = 'application/json';
+    if (this.token) headers.Authorization = 'Bearer ' + this.token;
     try {
       res = await fetch(this.baseUrl + path, {
         method,
-        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        headers: Object.keys(headers).length ? headers : undefined,
         body: body ? JSON.stringify(body) : undefined
       });
     } catch (err) {

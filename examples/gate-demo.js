@@ -23,8 +23,11 @@ function listen(server) {
 
 const step = (icon, title) => console.log(`\n${icon} ${title}\n${'─'.repeat(52)}`);
 
+const NOTARY_TOKEN = 'demo-notary-token';
+const GATE_TOKEN = 'demo-gate-token';
+
 // ── 场地：终端（锚点+分身+委托+凭证）+ 公证处 + Gate 服务 ──
-const notarySrv = createNotaryServer({ notary: new TrustNotary() });
+const notarySrv = createNotaryServer({ notary: new TrustNotary(), token: NOTARY_TOKEN });
 const notaryBase = await listen(notarySrv);
 
 const trust = new TrustLayer();
@@ -32,7 +35,7 @@ trust.anchors.register({ anchorId: 'anc_li', type: 'mobile_realname', subjectRef
 trust.agents.create({ agentId: 'agt_li', name: '李雷的分身', ownerPrincipalId: 'P_李雷', anchorId: 'anc_li' });
 const cred = trust.credentials.issue('agt_li');
 
-const notary = new NotaryClient({ baseUrl: notaryBase });
+const notary = new NotaryClient({ baseUrl: notaryBase, token: NOTARY_TOKEN });
 await notary.init();
 const terminal = new TerminalAgent({ trust, agentId: 'agt_li', notary });
 await terminal.registerWithNotary();
@@ -47,7 +50,7 @@ const dlg = trust.delegations.create({
 });
 
 const gate = new TrustGate({ trust, agentId: 'agt_li', notary });
-const gateSrv = createGateServer({ gate });
+const gateSrv = createGateServer({ gate, token: GATE_TOKEN });
 const gateBase = await listen(gateSrv);
 
 console.log('场地就绪：');
@@ -58,7 +61,7 @@ console.log('  Gate 服务   ' + gateBase + '   ← AOS 侧接这个口');
 async function aosExecute({ action, resource, amount, label }) {
   const res = await fetch(gateBase + '/evaluate', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + GATE_TOKEN },
     body: JSON.stringify({
       action,
       resource,

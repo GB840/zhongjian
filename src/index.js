@@ -8,6 +8,7 @@ export { issueCredential, verifyCredential } from './credentials.js';
 export { classifyRisk, decide, ACTION_RISK, RISK_ORDER } from './policy.js';
 export { TrustLayer } from './trust.js';
 export { TrustNotary } from './notary.js';
+export { FileNotaryStore } from './notary-store.js';
 export { NotaryClient } from './notary-client.js';
 export {
   A2aAgentServer,

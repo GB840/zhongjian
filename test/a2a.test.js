@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { TrustLayer, TrustError, TrustNotary, TerminalAgent } from '../src/index.js';
 import { NotaryClient } from '../src/notary-client.js';
 import { createNotaryServer } from '../server/notary-app.js';
+
+const NOTARY_TOKEN = 'zj-test-notary-token';
 import {
   A2aAgentServer,
   A2aClient,
@@ -42,11 +44,11 @@ function listen(server) {
  * 全部真走 HTTP，除同进程内存外没有任何共享状态。
  */
 async function setupPair() {
-  const notarySrv = createNotaryServer({ notary: new TrustNotary() });
+  const notarySrv = createNotaryServer({ notary: new TrustNotary(), token: NOTARY_TOKEN });
   const notaryBase = await listen(notarySrv);
 
   async function mkSide({ agentId, principal, anchorId, description, handler }) {
-    const notary = new NotaryClient({ baseUrl: notaryBase });
+    const notary = new NotaryClient({ baseUrl: notaryBase, token: NOTARY_TOKEN });
     await notary.init();
     const trust = new TrustLayer();
     trust.anchors.register({ anchorId, type: 'mobile_realname', subjectRef: principal, verified: true });

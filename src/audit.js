@@ -12,6 +12,16 @@ export class AuditChain {
     this.lastHash = GENESIS;
   }
 
+  /** 从落盘记录恢复（供公证处重启用）。恢复后必须调用 verify() 自校验。 */
+  restore(entries) {
+    if (!Array.isArray(entries)) {
+      throw new Error('AuditChain.restore 需要 entries 数组');
+    }
+    this.entries = entries.map((e) => ({ ...e }));
+    this.lastHash = this.entries.length ? this.entries[this.entries.length - 1].hash : GENESIS;
+    return this;
+  }
+
   append(type, payload = {}, meta = {}) {
     const record = { seq: this.entries.length, type, at: nowIso(), payload, meta };
     const hash = sha256(this.lastHash + canonicalJson(record));

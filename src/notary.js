@@ -22,10 +22,7 @@ const HASH_RE = /^[0-9a-f]{64}$/;
  *  防不住作恶的第一秒，但保证作恶必留痕、必被检出。
  */
 export class TrustNotary {
-  constructor({ now } = {}) {
-    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
-    this._privateKey = privateKey;
-    this.publicJwk = publicKey.export({ format: 'jwk' });
+  constructor({ now, store = null } = {}) {
     this.audit = new AuditChain();
     /** agent_id -> { agent_id, owner_principal, public_key(jwk), status, registered_at } */
     this.agentRegistry = new Map();
@@ -41,6 +38,101 @@ export class TrustNotary {
       requireAgent: (id) => this.requireAgent(id),
       now
     });
+    /** 落盘（可选）：FileNotaryStore。没有 store 时纯内存（测试/演示）。 */
+    this.store = store ?? null;
+    this.restored = false;
+
+    const loaded = this.store ? this.store.load() : null;
+    if (loaded) {
+      this._applyKey(loaded.key);
+      this._restoreState(loaded.state);
+      this.restored = true;
+    } else {
+      const key = this._generateKey();
+      this._applyKey(key);
+      if (this.store) this.store.saveKey(key);
+      this._persist();
+    }
+
+    // 任何进审计链的事件（登记/规则/锚定/收据/邮件/过期…）都同步落盘——
+    // 包括「先记审计、再抛错拒绝」的冲突路径：留痕必须比拒绝先活下来。
+    const baseAppend = this.audit.append.bind(this.audit);
+    this.audit.append = (type, payload, meta) => {
+      const entry = baseAppend(type, payload, meta);
+      this._persist();
+      return entry;
+    };
+  }
+
+  _generateKey() {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    return {
+      public_jwk: publicKey.export({ format: 'jwk' }),
+      private_jwk: privateKey.export({ format: 'jwk' })
+    };
+  }
+
+  _applyKey(key) {
+    if (!key?.public_jwk?.x || !key?.private_jwk?.d) {
+      throw new TrustError('E_NOTARY_STORE_CORRUPT', 'key.json 缺少 Ed25519 密钥字段');
+    }
+    this.publicJwk = key.public_jwk;
+    this._privateKey = crypto.createPrivateKey({ key: key.private_jwk, format: 'jwk' });
+  }
+
+  _restoreState(state) {
+    if (!state || state.version !== 1) {
+      throw new TrustError('E_NOTARY_STORE_CORRUPT', 'state.json 版本不认识: ' + state?.version);
+    }
+    this.audit.restore(state.audit?.entries ?? []);
+    const check = this.audit.verify();
+    if (!check.ok) {
+      throw new TrustError(
+        'E_NOTARY_STORE_TAMPERED',
+        '落盘审计链被改过，拒绝启动: ' + check.reason + (check.seq != null ? ' @seq ' + check.seq : '')
+      );
+    }
+    this.agentRegistry = new Map((state.agents ?? []).map((r) => [r.agent_id, r]));
+    this.signedRules = new Map(state.rules ?? []);
+    this.anchorHeads = new Map(state.anchors ?? []);
+    this.receipts = new Map(
+      (state.receipts ?? []).map(([rid, r]) => [
+        rid,
+        {
+          request_id: r.request_id,
+          receipt_hash: r.receipt_hash,
+          signatures: new Map(r.signatures ?? []),
+          at: r.at
+        }
+      ])
+    );
+    this.mailbox.restore(state.mailbox);
+  }
+
+  _serialize() {
+    return {
+      version: 1,
+      saved_at: nowIso(),
+      audit: { entries: this.audit.entries },
+      agents: Array.from(this.agentRegistry.values()),
+      rules: Array.from(this.signedRules.entries()),
+      anchors: Array.from(this.anchorHeads.entries()),
+      receipts: Array.from(this.receipts.entries()).map(([rid, r]) => [
+        rid,
+        {
+          request_id: r.request_id,
+          receipt_hash: r.receipt_hash,
+          signatures: Array.from(r.signatures.entries()),
+          at: r.at
+        }
+      ]),
+      mailbox: this.mailbox.snapshot()
+    };
+  }
+
+  _persist() {
+    if (!this.store) return;
+    this.store.saveState(this._serialize());
   }
 
   // ── 邮局接口（与 HTTP 客户端 NotaryClient 同形状） ──
@@ -58,7 +150,9 @@ export class TrustNotary {
   }
 
   heartbeat(agentId, { status = 'ONLINE', ttlMs = undefined } = {}) {
-    return this.mailbox.heartbeat(agentId, { status, ttlMs: ttlMs ?? undefined });
+    const rec = this.mailbox.heartbeat(agentId, { status, ttlMs: ttlMs ?? undefined });
+    this._persist(); // 心跳不进审计链，但状态要落盘
+    return rec;
   }
 
   presenceOf(agentId) {

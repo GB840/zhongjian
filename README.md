@@ -5,7 +5,7 @@
 > 本项目是「AI 分身撮合网络」的信任底座：中见层（notary + 终端 SDK）的当前实现。
 
 ```bash
-node --test                      # 87 个用例（…+ 任务市场 8 + 存证凭证 10 + 离线唤醒 8）
+node --test                      # 96 个用例（…+ 落盘 5 + 鉴权 4）
 node examples/closed-loop.js     # 信任层闭环演示
 node examples/travel-reschedule.js   # 差旅改期场景 7 个分支演示
 node examples/p2p-demo.js        # 端云混合双终端演示（规则天花板/收据回签/篡改检出）
@@ -17,10 +17,15 @@ node examples/a2a-demo.js        # A2A v1.0 跨机演示（发现→闭环→天
 node examples/gate-demo.js       # Gate 接线演示（AOS 执行体执行前问判定：放行/弹真人/硬拒/验签）
 
 node server/app.js               # 差旅改期演练服务 → http://localhost:8787
-node server/notary-app.js        # trust-notary 公证处服务 → http://localhost:8788
-node server/gate-app.js          # trust-gate 统一判定点服务 → http://localhost:8789（AOS 接线口）
 node scripts/smoke.js            # HTTP 层冒烟测试（16 项断言，需服务已启动）
+
+# 公证处节点（落盘 + 鉴权，重启不丢；缺 NOTARY_TOKEN 直接拒绝启动）
+NOTARY_TOKEN=change-me-please node server/notary-app.js   # → http://localhost:8788（数据落 data/notary）
+NOTARY_TOKEN=change-me-please GATE_TOKEN=change-me-too node server/gate-app.js  # → http://localhost:8789
 ```
+
+> 服务鉴权：除 `GET /health` 外全部接口要 `Authorization: Bearer <token>`（`NOTARY_TOKEN` / `GATE_TOKEN`
+> 至少 8 位）。`NotaryClient({ baseUrl, token })` 自动带头。已知边界：单节点单令牌，多租户令牌在 P1。
 
 零依赖，Node >= 20（开发环境 v22.23.2）。断网可跑。
 
@@ -57,8 +62,9 @@ src/
   requests.js        动作请求状态机 + 披露校验 + 结算 + 争议 + 仲裁
   audit.js           追加式哈希链，不可篡改
   trust.js           门面：把上面串成一条链
-  notary.js          TrustNotary：公证处内核（登记簿/规则签名/收据见证/哈希锚定）
-  notary-client.js   NotaryClient：公证处 HTTP 客户端（与 TrustNotary 接口形状一致，可切换注入）
+  notary.js          TrustNotary：公证处内核（登记簿/规则签名/收据见证/哈希锚定/邮局）
+  notary-store.js    FileNotaryStore：公证处落盘（原子快照 + 密钥 0600 + 启动整链自校验）
+  notary-client.js   NotaryClient：公证处 HTTP 客户端（与 TrustNotary 接口形状一致，可切换注入；支持 Bearer token）
   agentkit.js        TerminalAgent：终端侧 SDK（本地闸门+信封协议+收据回签）
   a2a.js             A2A v1.0 适配层：Agent Card 发现 + JSONRPC SendMessage，信任信封挂 Message.metadata
   gate.js            TrustGate：统一判定点（六关判定管线 + 判定签名 + 审计入链）
@@ -70,15 +76,17 @@ src/
   scenarios/
     travel.js        垂直场景：差旅改期（业务规则 + 供应商附加条件 + 重新授权）
 server/app.js        差旅改期演练服务（零依赖 HTTP，5 个身份可并行演练）
-server/notary-app.js trust-notary 公证处 HTTP 服务（零依赖 JSON API）
-server/gate-app.js   trust-gate 统一判定点 HTTP 服务（AOS 侧接线口）
+server/notary-app.js trust-notary 公证处 HTTP 服务（零依赖 JSON API；Bearer 鉴权；可落盘）
+server/gate-app.js   trust-gate 统一判定点 HTTP 服务（AOS 侧接线口；Bearer 鉴权）
+server/auth.js       服务层鉴权（assertToken fail-fast / bearerOk 常量时间比较）
 scripts/smoke.js     HTTP 层冒烟测试
-test/                87 个用例
+test/                96 个用例
 examples/            九个可运行演示
 docs/
   信任层最小方案.md   完整设计（模型、状态机、合规映射、生产化路线、30 天计划）
   场景-差旅改期.md    场景设计、失败模式、真人验证脚本与判定标准
-  中和架构总设计.md   三层中和架构 + 端云混合部署形态（§5.6/§5.7）
+  中和架构总设计.md   三层中和架构 + 端云混合部署形态（§5.6/§5.7/§6.6）
+  合规对齐表.md       六个原语 ↔ 分布式数字身份规定 / 智能体实施意见 逐条对齐（含差距清单）
 ```
 
 ## 端云混合拆分（2027-01-01）
@@ -177,9 +185,12 @@ node scripts/tally-validation.js --csv docs/真人验证/示例数据-用于看�
 这套代码是**策略内核 + 一个演练场**，不是能上线的产品。以下是刻意留下的缺口：
 
 - 锚点核验是模拟的，`verified: true` 是手工标记，没有接真实 KYC。
-- 私钥放在进程内存里（`agent._privateKey`），生产必须换 KMS / HSM。
+- 分身私钥放在进程内存里（`agent._privateKey`），生产必须换 KMS / HSM；
+  公证处私钥已落盘（`key.json`，0600），生产同样应换 KMS。
 - 凭证是 agent 自签，生产应改为由核验方或机构持私钥签发。
-- 服务是内存态单进程，重启即丢，没有鉴权、没有多租户隔离。
+- 公证处已落盘 + Bearer 鉴权（`NOTARY_TOKEN` / `GATE_TOKEN`），但仍是**单节点单令牌**：
+  没有多租户隔离、没有按 agent 分令牌与限流；`state.json` 是整份快照，量大了要换追加日志 / 数据库。
+- 审计链只防「改中间/删中间」，**删尾部**本地看不出来——靠锚定到公证处才闭环（终端链头已锚定）。
 - 差旅场景的航司规则是模拟的，出票是模拟的，没有接任何真实航司接口。
 - 仲裁裁决是人给结论，不是自动裁决，也没有用真实纠纷样本校准过。
 

@@ -141,6 +141,27 @@ export class MailboxStore {
     };
   }
 
+  /** 落盘用快照（Map → 数组对）。恢复后队列顺序保持插入序。 */
+  snapshot() {
+    return {
+      queues: Array.from(this.queues.entries()).map(([agentId, q]) => [
+        agentId,
+        Array.from(q.values()).map((m) => deepClone(m))
+      ]),
+      presences: Array.from(this.presences.entries()).map(([id, rec]) => [id, deepClone(rec)])
+    };
+  }
+
+  restore(snap) {
+    this.queues = new Map(
+      (snap?.queues ?? []).map(([agentId, msgs]) => [
+        agentId,
+        new Map((msgs ?? []).map((m) => [m.message_id, deepClone(m)]))
+      ])
+    );
+    this.presences = new Map((snap?.presences ?? []).map(([id, rec]) => [id, deepClone(rec)]));
+  }
+
   /** 队列概况（排障用）。 */
   stats(agentId) {
     const q = this.queues.get(agentId);

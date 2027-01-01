@@ -6,6 +6,8 @@ import { TrustLayer, TrustError, TrustNotary, TerminalAgent, TerminalDaemon } fr
 import { NotaryClient } from '../src/notary-client.js';
 import { createNotaryServer } from '../server/notary-app.js';
 
+const NOTARY_TOKEN = 'zj-test-notary-token';
+
 /** 断言抛出的 TrustError 带指定错误码（错误码是契约） */
 function assertTrustError(fn, code) {
   assert.throws(fn, (err) => err instanceof TrustError && err.code === code, '期望错误码 ' + code);
@@ -43,11 +45,11 @@ function makeDelegation(trust, { grantee, requireOver = 2000, perAction = 800 })
  * B 的 handler 记录每次收到的 payload（B.calls）。
  */
 async function setupWorld({ Bhandler } = {}) {
-  const notarySrv = createNotaryServer({ notary: new TrustNotary() });
+  const notarySrv = createNotaryServer({ notary: new TrustNotary(), token: NOTARY_TOKEN });
   const notaryBase = await listen(notarySrv);
 
   async function mkSide({ agentId, principal, anchorId, handler }) {
-    const notary = new NotaryClient({ baseUrl: notaryBase });
+    const notary = new NotaryClient({ baseUrl: notaryBase, token: NOTARY_TOKEN });
     await notary.init();
     const trust = new TrustLayer();
     trust.anchors.register({ anchorId, type: 'mobile_realname', subjectRef: principal, verified: true });
