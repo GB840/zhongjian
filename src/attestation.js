@@ -31,6 +31,8 @@ export class AttestationRegistry {
     this.escrow = escrow;
     this.agents = agents;
     this.audit = audit;
+    /** task_id -> { compact, payload, header } 已签发凭证（不可变：重复签发由服务层拒绝） */
+    this.issued = new Map();
   }
 
   // ── 三步签发：coreOf → signCore（双侧）→ assemble ──
@@ -87,6 +89,10 @@ export class AttestationRegistry {
 
   /** 第三步：收齐双方签名，组装成可带走的凭证文档。 */
   assemble(core, signatures) {
+    // 一单一份凭证：同单重复签发等于制造第二份「真相」，在留痕之前就拒绝
+    if (this.issued.has(core.task.task_id)) {
+      throw new TrustError('E_ATTEST_DUPLICATE', '该交易已签发过凭证: ' + this.issued.get(core.task.task_id).payload.id);
+    }
     const coreHash = sha256(canonicalJson(core));
     if (!Array.isArray(signatures) || signatures.length !== 2) {
       throw new TrustError('E_ATTEST_SIGNATURE', '存证凭证必须恰好两份签名（客户侧 + 承接侧）');
@@ -115,6 +121,10 @@ export class AttestationRegistry {
       signatures
     };
     const compact = b64u(canonicalJson(header)) + '.' + b64u(canonicalJson(payload));
+    // 先登记、后留痕：审计钩子在 append 时同步落盘，登记必须发生在那之前，
+    // 否则落盘的永远是「凭证签发前」的空登记簿。
+    const result = { compact, payload, header };
+    this.issued.set(core.task.task_id, result);
     this.audit.append('ATTESTATION_ISSUED', {
       attestation_id: payload.id,
       task_id: core.task.task_id,
@@ -122,7 +132,7 @@ export class AttestationRegistry {
       core_hash: coreHash,
       signers: parties
     });
-    return { compact, payload, header };
+    return result;
   }
 
   /** 一步签发（双方私钥都在本实例时可用；跨终端请走三步）。 */
@@ -133,6 +143,27 @@ export class AttestationRegistry {
       this.signCore(sha256(canonicalJson(core)), core.task.provider_agent)
     ];
     return this.assemble(core, signatures);
+  }
+
+  // ── 落盘 ──
+
+  snapshot() {
+    return [...this.issued.values()];
+  }
+
+  /** 恢复：不写审计（历史事件已在恢复的链里）。恢复后由调用方整批验签自校验。 */
+  restore(items = []) {
+    if (!Array.isArray(items)) {
+      throw new TrustError('E_ATTEST_INVALID', '恢复的凭证快照必须是数组');
+    }
+    for (const att of items) {
+      const taskId = att?.payload?.core?.task?.task_id;
+      if (!taskId || !att.compact) {
+        throw new TrustError('E_ATTEST_INVALID', '恢复的凭证缺 task_id 或 compact');
+      }
+      this.issued.set(taskId, att);
+    }
+    return this;
   }
 
   // ── 离线验证（任何第三方，零平台依赖） ──

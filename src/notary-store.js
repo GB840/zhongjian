@@ -17,28 +17,35 @@ import { TrustError } from './errors.js';
 const STATE_FILE = 'state.json';
 const KEY_FILE = 'key.json';
 
-function readJson(file, label) {
+function readJson(file, label, codePrefix = 'E_NOTARY_STORE') {
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf8');
   } catch (err) {
-    throw new TrustError('E_NOTARY_STORE_CORRUPT', '读取落盘失败（' + label + '）: ' + err.message);
+    throw new TrustError(codePrefix + '_CORRUPT', '读取落盘失败（' + label + '）: ' + err.message);
   }
   try {
     return JSON.parse(raw);
   } catch {
-    throw new TrustError('E_NOTARY_STORE_CORRUPT', '落盘不是合法 JSON（' + label + '）');
+    throw new TrustError(codePrefix + '_CORRUPT', '落盘不是合法 JSON（' + label + '）');
   }
 }
 
 export class FileNotaryStore {
-  constructor({ dir }) {
+  /**
+   * @param {object} opts
+   *   - dir: 落盘目录
+   *   - stateFile / keyFile: 文件名（默认 state.json / key.json）
+   *   - codePrefix: TrustError 错误码前缀（默认 E_NOTARY_STORE；其他复用方可改为自己的前缀）
+   */
+  constructor({ dir, stateFile = STATE_FILE, keyFile = KEY_FILE, codePrefix = 'E_NOTARY_STORE' }) {
     if (!dir) {
-      throw new TrustError('E_NOTARY_STORE_INVALID', 'FileNotaryStore 需要 dir');
+      throw new TrustError(codePrefix + '_INVALID', 'FileNotaryStore 需要 dir');
     }
+    this.codePrefix = codePrefix;
     this.dir = path.resolve(dir);
-    this.statePath = path.join(this.dir, STATE_FILE);
-    this.keyPath = path.join(this.dir, KEY_FILE);
+    this.statePath = path.join(this.dir, stateFile);
+    this.keyPath = path.join(this.dir, keyFile);
   }
 
   /** 首次启动 / 空目录 → null；有存档 → { state, key }；存档不完整 → 抛错。 */
@@ -47,11 +54,11 @@ export class FileNotaryStore {
     const hasKey = fs.existsSync(this.keyPath);
     if (!hasState && !hasKey) return null;
     if (!hasState || !hasKey) {
-      throw new TrustError('E_NOTARY_STORE_CORRUPT', '落盘不完整：state.json 与 key.json 必须同时存在');
+      throw new TrustError(this.codePrefix + '_CORRUPT', '落盘不完整：' + path.basename(this.statePath) + ' 与 ' + path.basename(this.keyPath) + ' 必须同时存在');
     }
     return {
-      state: readJson(this.statePath, 'state.json'),
-      key: readJson(this.keyPath, 'key.json')
+      state: readJson(this.statePath, path.basename(this.statePath), this.codePrefix),
+      key: readJson(this.keyPath, path.basename(this.keyPath), this.codePrefix)
     };
   }
 
@@ -81,7 +88,7 @@ export class FileNotaryStore {
       } catch {
         // 清理失败不掩盖原始错误
       }
-      throw new TrustError('E_NOTARY_STORE_FAIL', '写入落盘失败: ' + err.message);
+      throw new TrustError(this.codePrefix + '_FAIL', '写入落盘失败: ' + err.message);
     }
   }
 }

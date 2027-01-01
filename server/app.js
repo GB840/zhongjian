@@ -1,30 +1,35 @@
 import http from 'node:http';
-import { TrustLayer, TrustNotary } from '../src/index.js';
-import { EscrowRegistry, TaskMarket, AttestationRegistry, ESCROW_TRANSITIONS } from '../src/index.js';
+import { fileURLToPath } from 'node:url';
+import { ESCROW_TRANSITIONS } from '../src/index.js';
 import { TravelScenario, CABIN_LABEL, NOTARY_RULE_LIMITS } from '../src/scenarios/travel.js';
 import { nowIso, sha256, canonicalJson } from '../src/util.js';
+import { createDataLayer } from './data-layer.js';
 
 const PORT = Number(process.env.PORT || 8787);
-const trust = new TrustLayer();
-const notary = new TrustNotary();
+const DATA_DIR = process.env.APP_DATA_DIR || fileURLToPath(new URL('../data/app', import.meta.url));
+// 数据层：escrow / 市场 / 存证凭证 / 分身密钥全部落盘（公证处那套：原子快照 + 整链自校验 + 篡改拒启）
+const dataLayer = createDataLayer({ dir: DATA_DIR });
+const { trust, notary, escrow, market, attestations } = dataLayer;
+const restored = dataLayer.restored;
 const scenario = new TravelScenario({ trust, notary });
 const sessions = new Map();
 
 // ── 场景二：任务市场 · 担保交易（真实可操作：访客切换身份发需求/报价/成单，交易走真实状态机） ──
-const mAnchorBuyer = trust.anchors.register({ anchorId: 'anc_m_buyer', type: 'enterprise_credit', subjectRef: 'P_采购部', provider: 'demo-kyc', verified: true });
-const mAnchorStudio = trust.anchors.register({ anchorId: 'anc_m_studio', type: 'enterprise_credit', subjectRef: 'P_设计工作室', provider: 'demo-kyc', verified: true });
-const mAnchorSolo = trust.anchors.register({ anchorId: 'anc_m_solo', type: 'mobile_realname', subjectRef: 'P_自由设计师', provider: 'demo-kyc', verified: true });
-trust.agents.create({ agentId: 'agt_m_buyer', name: '采购部分身', ownerPrincipalId: 'P_采购部', anchorId: mAnchorBuyer.anchor_id, capabilities: ['post_job', 'review_delivery'] });
-trust.agents.create({ agentId: 'agt_m_studio', name: '设计工作室分身', ownerPrincipalId: 'P_设计工作室', anchorId: mAnchorStudio.anchor_id, capabilities: ['design', 'deliver'] });
-trust.agents.create({ agentId: 'agt_m_solo', name: '自由设计师分身', ownerPrincipalId: 'P_自由设计师', anchorId: mAnchorSolo.anchor_id, capabilities: ['design', 'deliver'] });
+// 演示种子只在全新启动时播；恢复启动沿用落盘里的真实数据（重启不丢）。
+if (!restored) {
+  const mAnchorBuyer = trust.anchors.register({ anchorId: 'anc_m_buyer', type: 'enterprise_credit', subjectRef: 'P_采购部', provider: 'demo-kyc', verified: true });
+  const mAnchorStudio = trust.anchors.register({ anchorId: 'anc_m_studio', type: 'enterprise_credit', subjectRef: 'P_设计工作室', provider: 'demo-kyc', verified: true });
+  const mAnchorSolo = trust.anchors.register({ anchorId: 'anc_m_solo', type: 'mobile_realname', subjectRef: 'P_自由设计师', provider: 'demo-kyc', verified: true });
+  trust.agents.create({ agentId: 'agt_m_buyer', name: '采购部分身', ownerPrincipalId: 'P_采购部', anchorId: mAnchorBuyer.anchor_id, capabilities: ['post_job', 'review_delivery'] });
+  trust.agents.create({ agentId: 'agt_m_studio', name: '设计工作室分身', ownerPrincipalId: 'P_设计工作室', anchorId: mAnchorStudio.anchor_id, capabilities: ['design', 'deliver'] });
+  trust.agents.create({ agentId: 'agt_m_solo', name: '自由设计师分身', ownerPrincipalId: 'P_自由设计师', anchorId: mAnchorSolo.anchor_id, capabilities: ['design', 'deliver'] });
+  market.publishListing({ agentId: 'agt_m_studio', skill: 'brand_design', title: '品牌视觉全套（logo + VI 手册）', description: '两轮修改，交付源文件', priceMin: 8000, priceMax: 12000, tags: ['设计', '品牌'] });
+  market.publishListing({ agentId: 'agt_m_solo', skill: 'brand_design', title: '轻量 logo 设计', description: '单价低，适合预算紧张的需求', priceMin: 3000, priceMax: 4500, tags: ['设计', 'logo'] });
+}
+
 const ARBITER = 'zhongjian-arbiter'; // 争议仲裁人 = 中见（不碰钱，只裁决放款/退款/分账）
-const escrow = new EscrowRegistry({ audit: trust.audit, agents: trust.agents });
-const market = new TaskMarket({ audit: trust.audit, agents: trust.agents, escrow });
-const attestations = new AttestationRegistry({ escrow, agents: trust.agents, audit: trust.audit });
-market.publishListing({ agentId: 'agt_m_studio', skill: 'brand_design', title: '品牌视觉全套（logo + VI 手册）', description: '两轮修改，交付源文件', priceMin: 8000, priceMax: 12000, tags: ['设计', '品牌'] });
-market.publishListing({ agentId: 'agt_m_solo', skill: 'brand_design', title: '轻量 logo 设计', description: '单价低，适合预算紧张的需求', priceMin: 3000, priceMax: 4500, tags: ['设计', 'logo'] });
-/** task_id -> 已签发的存证凭证 { compact, payload } */
-const issuedAttestations = new Map();
+/** task_id -> 已签发的存证凭证 { compact, payload }（现在由 AttestationRegistry 收编登记，随落盘恢复） */
+const issuedAttestations = attestations.issued;
 
 const CSS = `
 *{box-sizing:border-box}
@@ -876,7 +881,7 @@ const server = http.createServer(async (req, res) => {
         // 凭证不可变：对同一笔交易重复签发会制造第二份「真相」，直接拒绝
         sess.marketFlash = '<div class="notice warn"><strong>这笔交易已经签发过凭证了。</strong>凭证一旦签发不可更改——重复签发等于制造两份「真相」，所以系统拒绝。凭证在哪份都验得通，因为它绑定了交付物哈希与双方签名。</div>';
       } else {
-        issuedAttestations.set(taskId, attestations.issue(taskId));
+        attestations.issue(taskId); // 注册表自登记（issued Map），随审计钩子落盘
         sess.marketFlash = '';
       }
     } catch (err) {
@@ -1057,4 +1062,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log('差旅改期演练服务已启动：http://localhost:' + PORT);
+  console.log('落盘目录: ' + DATA_DIR + (restored ? '（已从落盘恢复：escrow / 市场 / 凭证 / 分身密钥）' : '（新建）'));
 });

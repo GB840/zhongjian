@@ -124,4 +124,44 @@ export class AgentRegistry {
     const key = crypto.createPublicKey({ key: agent.public_key, format: 'jwk' });
     return crypto.verify(null, Buffer.from(data, 'utf8'), key, signature);
   }
+
+  // ── 落盘（公证处那套的沿用：档案进 state.json，私钥进 key.json） ──
+  //
+  // 私钥不出终端的约束不破坏：这里导出的私钥只写回本终端自己的落盘目录，
+  // 让重启后的同一台终端还能以同一身份签名（凭证双签验得过）。生产环境换 KMS，接口不变。
+
+  /** 公开档案（不含私钥）：写进 state.json。 */
+  snapshot() {
+    return [...this.map.values()].map((a) => {
+      const { _privateKey, ...record } = a;
+      return record;
+    });
+  }
+
+  /** 私钥（JWK）：写进 key.json（0600）。远端存根没有私钥，不导出。 */
+  exportKeys() {
+    const keys = {};
+    for (const a of this.map.values()) {
+      if (a._privateKey) {
+        keys[a.agent_id] = a._privateKey.export({ format: 'jwk' });
+      }
+    }
+    return keys;
+  }
+
+  /** 恢复：档案 + 私钥。不写审计（历史事件已在恢复的链里）。 */
+  restore(records = [], keys = {}) {
+    for (const record of records) {
+      if (!record?.agent_id) {
+        throw new TrustError('E_AGENT_INVALID', '恢复的 agent 档案缺少 agent_id');
+      }
+      const privateKeyJwk = keys[record.agent_id] ?? null;
+      this.map.set(record.agent_id, {
+        ...record,
+        capabilities: [...(record.capabilities ?? [])],
+        _privateKey: privateKeyJwk ? crypto.createPrivateKey({ key: privateKeyJwk, format: 'jwk' }) : null
+      });
+    }
+    return this;
+  }
 }

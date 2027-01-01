@@ -5,7 +5,7 @@
 > 本项目是「AI 分身撮合网络」的信任底座：中见层（notary + 终端 SDK）的当前实现。
 
 ```bash
-node --test                      # 102 个用例（…+ 落盘 5 + 鉴权 4 + 新栈场景 6）
+node --test                      # 107 个用例（…+ 落盘 5 + 市场/凭证落盘 5 + 鉴权 4 + 新栈场景 6）
 node examples/closed-loop.js     # 信任层闭环演示
 node examples/travel-reschedule.js   # 差旅改期场景 7 个分支演示
 node examples/p2p-demo.js        # 端云混合双终端演示（规则天花板/收据回签/篡改检出）
@@ -76,11 +76,12 @@ src/
   scenarios/
     travel.js        垂直场景：差旅改期（业务规则 + 供应商附加条件 + 重新授权）
 server/app.js        差旅改期演练服务（零依赖 HTTP，6 个身份可并行演练；走新栈全链路）
+server/data-layer.js 演示节点数据层装配（escrow/市场/凭证/分身密钥落盘 + 每事件同步持久化 + 篡改拒启）
 server/notary-app.js trust-notary 公证处 HTTP 服务（零依赖 JSON API；Bearer 鉴权；可落盘）
 server/gate-app.js   trust-gate 统一判定点 HTTP 服务（外部 agent 接线口；Bearer 鉴权）
 server/auth.js       服务层鉴权（assertToken fail-fast / bearerOk 常量时间比较）
 scripts/smoke.js     HTTP 层冒烟测试
-test/                102 个用例
+test/                107 个用例
 examples/            九个可运行演示
 docs/
   信任层最小方案.md   完整设计（模型、状态机、合规映射、生产化路线、30 天计划）
@@ -190,8 +191,12 @@ node scripts/tally-validation.js --csv docs/真人验证/示例数据-用于看�
 这套代码是**策略内核 + 一个演练场**，不是能上线的产品。以下是刻意留下的缺口：
 
 - 锚点核验是模拟的，`verified: true` 是手工标记，没有接真实 KYC。
-- 分身私钥放在进程内存里（`agent._privateKey`），生产必须换 KMS / HSM；
-  公证处私钥已落盘（`key.json`，0600），生产同样应换 KMS。
+- 分身私钥已随数据层落盘（`data/app/key.json`，重启后同一终端沿用同一身份签名，凭证双签重启仍验得过）；
+  生产必须换 KMS / HSM，接口不变。公证处私钥同样落盘（`key.json`，0600），生产同样应换 KMS。
+- 演示节点已全量落盘（`data/app/state.json`：审计链/锚点/分身档案/escrow/市场/已签发凭证；
+  每条审计事件同步原子写入；启动整链自校验 + 恢复凭证整批验签，被改一条 → `E_APP_STORE_TAMPERED` 拒绝启动）。
+  已知边界：改 state.json 里审计链之外的档案字段，整链校验可能不报错，但恢复的凭证当场验不过（同样拒启）；
+  差旅场景的授权/请求是演练态，重启即重置（其历史审计事件仍在链里）。
 - 凭证是 agent 自签，生产应改为由核验方或机构持私钥签发。
 - 公证处已落盘 + Bearer 鉴权（`NOTARY_TOKEN` / `GATE_TOKEN`），但仍是**单节点单令牌**：
   没有多租户隔离、没有按 agent 分令牌与限流；`state.json` 是整份快照，量大了要换追加日志 / 数据库。

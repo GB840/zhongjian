@@ -68,4 +68,21 @@ export class AnchorRegistry {
     this.audit?.append('ANCHOR_REVOKED', { anchor_id: anchorId, by: by ?? null, reason: reason ?? null });
     return anchor;
   }
+
+  // ── 落盘 ──
+
+  snapshot() {
+    return [...this.map.values()];
+  }
+
+  /** 恢复：不写审计（历史事件已在恢复的链里）。 */
+  restore(records = []) {
+    for (const record of records) {
+      if (!record?.anchor_id) {
+        throw new TrustError('E_ANCHOR_INVALID', '恢复的锚点档案缺少 anchor_id');
+      }
+      this.map.set(record.anchor_id, record);
+    }
+    return this;
+  }
 }

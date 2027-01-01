@@ -1,5 +1,5 @@
 import { TrustError } from './errors.js';
-import { nowIso, newId } from './util.js';
+import { nowIso, newId, deepClone } from './util.js';
 
 /**
  * TaskMarket —— 任务市场（中见 ZhongJian · 产品轨：找活 → 报价 → 成单 → 信誉）。
@@ -354,6 +354,31 @@ export class TaskMarket {
   }
 
   // ── 查询与内部 ──
+
+  // ── 落盘 ──
+
+  snapshot() {
+    return {
+      listings: [...this.listings.values()].map(deepClone),
+      jobs: [...this.jobs.values()].map(deepClone),
+      offers: [...this.offers.values()].map(deepClone),
+      ratings: [...this.ratings.entries()].map(([dealId, entries]) => [dealId, deepClone(entries)])
+    };
+  }
+
+  /** 恢复：不写审计（历史事件已在恢复的链里）。 */
+  restore(data = {}) {
+    for (const field of ['listings', 'jobs', 'offers']) {
+      if (!Array.isArray(data[field])) {
+        throw new TrustError('E_MARKET_INVALID', '恢复的市场快照缺少 ' + field + ' 数组');
+      }
+    }
+    this.listings = new Map(data.listings.map((l) => [l.listing_id, l]));
+    this.jobs = new Map(data.jobs.map((j) => [j.job_id, j]));
+    this.offers = new Map(data.offers.map((o) => [o.offer_id, o]));
+    this.ratings = new Map((data.ratings ?? []).map(([dealId, entries]) => [dealId, entries]));
+    return this;
+  }
 
   requireListing(listingId) {
     const l = this.listings.get(listingId);

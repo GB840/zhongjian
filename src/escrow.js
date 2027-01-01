@@ -1,5 +1,5 @@
 import { TrustError } from './errors.js';
-import { nowIso, newId, sha256, canonicalJson } from './util.js';
+import { nowIso, newId, sha256, canonicalJson, deepClone } from './util.js';
 
 /**
  * EscrowRegistry —— 担保交易（托管）状态机，"找活 → 接单 → 交付 → 拿钱"的可验证骨架。
@@ -262,6 +262,25 @@ export class EscrowRegistry {
       released,
       refunded
     };
+  }
+
+  // ── 落盘 ──
+
+  snapshot() {
+    return {
+      tasks: [...this.map.values()].map(deepClone),
+      ledger: [...this.ledger.entries()].map(([taskId, entries]) => [taskId, deepClone(entries)])
+    };
+  }
+
+  /** 恢复：不写审计（历史事件已在恢复的链里）。 */
+  restore(data = {}) {
+    if (!Array.isArray(data.tasks)) {
+      throw new TrustError('E_ESCROW_INVALID', '恢复的 escrow 快照缺少 tasks 数组');
+    }
+    this.map = new Map(data.tasks.map((t) => [t.task_id, t]));
+    this.ledger = new Map((data.ledger ?? []).map(([taskId, entries]) => [taskId, entries]));
+    return this;
   }
 
   // ── 内部 ──
