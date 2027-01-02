@@ -1,7 +1,15 @@
 // 通过 GitHub Git Data API 推送整个仓库（不经 git 协议，只走 api.github.com）
-// 用法: node scripts/api-push.js <token>
-const TOKEN = process.argv[2];
-if (!TOKEN) { console.error('usage: node scripts/api-push.js <token>'); process.exit(1); }
+// 用法: GITHUB_TOKEN=<token> node scripts/api-push.cjs [commit-message]
+// Token 只从环境变量读，绝不接收命令行参数（避免明文进入命令历史/进程列表）。
+const TOKEN = process.env.GITHUB_TOKEN;
+if (!TOKEN) {
+  console.error('需要环境变量 GITHUB_TOKEN（不再接受明文参数，避免进入命令行历史）');
+  process.exit(1);
+}
+if (process.argv[2] && process.argv[2].startsWith('ghp_')) {
+  console.error('检测到命令行传入明文 token，已拒绝：请改用环境变量 GITHUB_TOKEN 并撤销该 token');
+  process.exit(1);
+}
 const API = 'https://api.github.com';
 const OWNER = 'GB840';
 const REPO = 'zhongjian';
@@ -74,16 +82,15 @@ class Fatal extends Error {}
     parents.push(ref.object.sha);
     console.log(`父提交: ${ref.object.sha}`);
   } catch { console.log('无父提交（根提交）'); }
-  const commitMsg = process.argv[3] || `中见 ZhongJian v0.1.0：AI分身信任层与撮合公证网络
+  const commitMsg = process.argv[2] || `中见 ZhongJian v0.1.0：AI 分身身份·授权·存证层
 
-- 信任层：身份锚点/Ed25519凭证/授权委托/审批闸门/审计哈希链
-- 信任层拆分：trust-agent SDK（终端）+ trust-notary（公证处 HTTP 服务）
-- escrow 担保交易状态机（交付/验收/争议/仲裁有出口）
-- A2A v1.0 适配层：Agent Card 发现 + SendMessage，信任信封挂 metadata
-- Gate 统一判定点：六关判定管线 + 判定签名，HTTP 服务供 AOS 侧接线
-- 任务市场：挂牌/需求板/报价/信誉排序，成单落 escrow
-- 可验证存证凭证：双签背书、绑交付物哈希、跨平台离线可验
-- 79/79 测试全绿，8 个可运行演示`;
+- 信任层：身份锚点/Ed25519 凭证/授权委托/审批闸门/审计哈希链
+- 端云混合：trust-agent SDK + trust-notary + A2A v1.0 + 离线信箱/常驻
+- Gate 统一判定点：六关判定 + 判定签名，HTTP /evaluate 供外部 agent 接线
+- 真实交易演示：escrow 状态机/任务市场/信誉推导/争议仲裁 + 会话隔离
+- 可验证存证凭证：双签、绑交付物哈希、跨平台离线可验
+- 全量落盘 + Bearer 鉴权 + MIT LICENSE + SECURITY.md
+- 107/107 测试全绿，9 个可运行演示`;
   const { sha: commitSha } = await api('POST', `/repos/${OWNER}/${REPO}/git/commits`, {
     message: commitMsg,
     tree: treeSha,
