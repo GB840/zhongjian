@@ -2,7 +2,8 @@
 
 > 分身办事，真人主权，公证锚定。
 > 名取自传统契约文化中的「中见人」：立约时的见证中间人——不偏向任何一方，只负责让约定可验证、可追溯。
-> 本项目是「AI 分身撮合网络」的信任底座：中见层（notary + 终端 SDK）的当前实现。
+> 定位（2027-01-01 校准）：**智能体身份·授权·存证层**，自定位「可验证凭证应用机构 / 应用服务机构」，
+> 不碰资金清结算、不自称签发机构；市场与差旅是履约演示载体，不是上线产品。
 
 ```bash
 node --test                      # 107 个用例（…+ 落盘 5 + 市场/凭证落盘 5 + 鉴权 4 + 新栈场景 6）
@@ -16,8 +17,8 @@ node examples/daemon-demo.js     # 终端常驻/离线唤醒演示（对方关�
 node examples/a2a-demo.js        # A2A v1.0 跨机演示（发现→闭环→天花板→调包检出，三真实 HTTP 服务）
 node examples/gate-demo.js       # Gate 接线演示（AOS 执行体执行前问判定：放行/弹真人/硬拒/验签）
 
-node server/app.js               # 差旅改期演练服务 → http://localhost:8787（已接新栈：Gate 六关+公证天花板+收据双签+锚定，网页可亲眼验证）
-node scripts/smoke.js            # HTTP 层冒烟测试（16 项断言，需服务已启动）
+node server/app.js               # 多场景门厅服务 → http://localhost:8787（/ 门厅、/travel 差旅、/market 真实交易、/attest 存证、/notary 公证处；全量落盘 data/app/）
+node scripts/smoke.js            # HTTP 层冒烟测试（29 项断言，需服务已启动）
 
 # 公证处节点（落盘 + 鉴权，重启不丢；缺 NOTARY_TOKEN 直接拒绝启动）
 NOTARY_TOKEN=change-me-please node server/notary-app.js   # → http://localhost:8788（数据落 data/notary）
@@ -192,7 +193,8 @@ node scripts/tally-validation.js --csv docs/真人验证/示例数据-用于看�
 
 - 锚点核验是模拟的，`verified: true` 是手工标记，没有接真实 KYC。
 - 分身私钥已随数据层落盘（`data/app/key.json`，重启后同一终端沿用同一身份签名，凭证双签重启仍验得过）；
-  生产必须换 KMS / HSM，接口不变。公证处私钥同样落盘（`key.json`，0600），生产同样应换 KMS。
+  公证处私钥同样落盘（`key.json`）。写入时 chmod 0600，**但 Windows 下 POSIX 权限位不生效**，
+  须靠 NTFS ACL 保护目录；生产必须换 KMS / HSM，接口不变。
 - 演示节点已全量落盘（`data/app/state.json`：审计链/锚点/分身档案/escrow/市场/已签发凭证；
   每条审计事件同步原子写入；启动整链自校验 + 恢复凭证整批验签，被改一条 → `E_APP_STORE_TAMPERED` 拒绝启动）。
   已知边界：改 state.json 里审计链之外的档案字段，整链校验可能不报错，但恢复的凭证当场验不过（同样拒启）；
