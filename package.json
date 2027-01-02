@@ -1,9 +1,10 @@
 {
   "name": "zhongjian",
   "version": "0.1.0",
-  "private": true,
+  "private": false,
+  "license": "MIT",
   "type": "module",
-  "description": "中见 ZhongJian —— AI 分身撮合与公证网络：分身办事、真人主权、公证锚定。可验证身份、授权委托、审批闸门、结算与仲裁",
+  "description": "中见 ZhongJian —— AI 分身身份·授权·存证层：分身办事、真人主权、公证锚定。身份锚点/授权委托/审批闸门/A2A v1.0/可验证存证凭证",
   "scripts": {
     "test": "node --test",
     "demo": "node examples/closed-loop.js",
